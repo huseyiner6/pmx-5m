@@ -1,6 +1,6 @@
 current_sprint: 1
 last_closed_sprint: 1
-last_closed_commit: 1d9971dd501c04e40875b6078b1b1aa05af7e0ac
+last_closed_commit: 44e08341bde7f9cb62274a8dacf35c1f6a9f0825
 sprint_status: PASSED
 next_required_sprint: 2
 blocked_reason: NONE
