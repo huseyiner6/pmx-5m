@@ -15,4 +15,5 @@
 *.der
 *.keystore
 *.jks
+STOP_TRADING
 /.DS_Store
