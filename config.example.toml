@@ -1,0 +1,100 @@
+[mode]
+profile = "canary"
+allow_real_orders = false
+enable_redemption = false
+enable_dynamic_sizing = false
+
+[venue]
+clob_base_url = "https://clob.polymarket.com"
+clob_ws_url = "wss://ws-subscriptions-clob.polymarket.com"
+rtds_ws_url = "wss://ws-live-data.polymarket.com"
+use_staging = false
+
+[wallet]
+key_mode = "env"
+wallet_mode = "explicit"
+signature_type = "EOA"
+funder_address = ""
+signer_address = ""
+redact_logs = true
+
+[market]
+target_slug_prefix = "btc-updown-5m"
+min_time_remaining_s = 60
+max_time_remaining_s = 240
+allow_late_window_if_edge_cents = 6.0
+require_market_rules = true
+
+[data]
+primary_reference = "chainlink_rtds_btc_usd"
+volatility_feed = "binance_btcusdt"
+max_chainlink_age_ms = 2000
+max_cex_tick_age_ms = 1000
+max_basis_bps = 15
+basis_mid_confidence_multiplier = 0.85
+sigma_floor_per_sqrt_second = 0.000005
+
+[latency]
+max_median_rest_rtt_ms = 100
+max_p95_rest_rtt_ms = 250
+max_ws_gap_p95_ms = 750
+max_decision_to_submit_ms = 250
+max_submit_to_ack_ms = 500
+
+[time]
+max_server_offset_ms = 500
+warn_server_offset_ms = 250
+clock_sample_max_age_ms = 60000
+
+[strategy]
+min_edge_per_share = 0.03
+min_expected_order_ev_usd = 0.03
+target_edge_per_share = 0.05
+base_latency_buffer = 0.005
+model_error_buffer = 0.010
+settlement_ambiguity_buffer = 0.001
+default_ambiguous_50_50_probability = 0.001
+default_refund_probability = 0.000
+max_slippage = 0.01
+min_expected_fill_ratio = 0.90
+book_stability_min = 0.75
+
+[execution]
+order_type = "FAK"
+one_order_per_window = true
+no_top_up_after_partial = true
+order_timeout_ms = 5000
+
+[sizing]
+base_order_usd = 5.00
+max_order_usd = 5.00
+max_edge_multiplier = 2.0
+kelly_fraction_multiplier = 0.10
+dynamic_sizing_min_settled_fills = 100
+
+[risk]
+max_daily_loss_usd = 25.00
+max_open_unresolved_usd = 25.00
+max_net_directional_exposure_usd = 10.00
+max_gross_btc_exposure_usd = 25.00
+max_same_side_consecutive_positions = 2
+max_total_dust_exposure_usd = 5.00
+max_dust_positions_per_day = 25
+max_orders_per_day = 50
+halt_on_unknown_order = true
+
+[live_canary]
+max_orders_day_1 = 10
+max_live_canary_orders_before_manual_review = 10
+
+[rate_limits]
+public_rest_rps = 5
+private_rest_rps = 2
+burst_capacity = 5
+max_read_retries = 2
+max_order_retries = 0
+
+[database]
+path = "./pmx5m.sqlite"
+wal = true
+fsync_on_order_state_change = true

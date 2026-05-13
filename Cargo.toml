@@ -1,0 +1,16 @@
+[package]
+name = "pmx5m"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "PMX-5M strict live execution engine foundations"
+license = "UNLICENSED"
+publish = false
+
+[lib]
+name = "pmx5m"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pmx5m"
+path = "src/main.rs"
