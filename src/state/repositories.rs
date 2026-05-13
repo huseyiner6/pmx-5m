@@ -1,4 +1,5 @@
 use crate::state::sqlite::{SqliteConnection, SqliteError};
+use crate::time::exchange_time::ClockSample;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,6 +238,26 @@ pub fn record_wallet_snapshot(
     Ok(())
 }
 
+pub fn record_clock_sample(
+    connection: &SqliteConnection,
+    sample: &ClockSample,
+) -> Result<(), RepositoryError> {
+    let sql = format!(
+        "INSERT INTO clock_samples \
+         (run_id, os_time_ms, polymarket_server_time_ms, http_date_time_ms, \
+         exchange_offset_ms, ntp_sync_status) VALUES \
+         ({}, {}, {}, {}, {}, {});",
+        sql_quote(&sample.run_id),
+        sample.os_time_ms,
+        sql_optional_i64(sample.polymarket_server_time_ms),
+        sql_optional_i64(sample.http_date_time_ms),
+        sql_optional_i64(sample.exchange_offset_ms),
+        sql_quote(sample.ntp_sync_status.as_str())
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
 fn ensure_secret_safe(field: &str, value: &str) -> Result<(), RepositoryError> {
     if contains_private_key_pattern(value) {
         Err(RepositoryError::UnsafeReportValue(format!(
@@ -274,6 +295,13 @@ fn sql_quote(value: &str) -> String {
     }
     quoted.push('\'');
     quoted
+}
+
+fn sql_optional_i64(value: Option<i64>) -> String {
+    match value {
+        Some(value) => value.to_string(),
+        None => "NULL".to_string(),
+    }
 }
 
 fn json_escape(value: &str) -> String {

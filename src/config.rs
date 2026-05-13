@@ -11,7 +11,9 @@ pub const REAL_ORDER_CONFIRM_VALUE: &str = "YES_I_ACCEPT_LIVE_ORDER_RISK";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub mode: ModeConfig,
+    pub venue: VenueConfig,
     pub wallet: WalletConfig,
+    pub time: TimeConfig,
     pub database: DatabaseConfig,
     present_sections: BTreeSet<String>,
 }
@@ -25,6 +27,14 @@ pub struct ModeConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VenueConfig {
+    pub clob_base_url: String,
+    pub clob_ws_url: String,
+    pub rtds_ws_url: String,
+    pub use_staging: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletConfig {
     pub key_mode: String,
     pub wallet_mode: String,
@@ -32,6 +42,13 @@ pub struct WalletConfig {
     pub funder_address: String,
     pub signer_address: String,
     pub redact_logs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeConfig {
+    pub max_server_offset_ms: i64,
+    pub warn_server_offset_ms: i64,
+    pub clock_sample_max_age_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +169,13 @@ impl Config {
             }
         }
 
+        let venue = VenueConfig {
+            clob_base_url: parsed.required_string("venue", "clob_base_url")?,
+            clob_ws_url: parsed.required_string("venue", "clob_ws_url")?,
+            rtds_ws_url: parsed.required_string("venue", "rtds_ws_url")?,
+            use_staging: parsed.required_bool("venue", "use_staging")?,
+        };
+
         let wallet = WalletConfig {
             key_mode: parsed.required_string("wallet", "key_mode")?,
             wallet_mode: parsed.required_string("wallet", "wallet_mode")?,
@@ -159,6 +183,12 @@ impl Config {
             funder_address: parsed.required_string("wallet", "funder_address")?,
             signer_address: parsed.required_string("wallet", "signer_address")?,
             redact_logs: parsed.required_bool("wallet", "redact_logs")?,
+        };
+
+        let time = TimeConfig {
+            max_server_offset_ms: parsed.required_i64("time", "max_server_offset_ms")?,
+            warn_server_offset_ms: parsed.required_i64("time", "warn_server_offset_ms")?,
+            clock_sample_max_age_ms: parsed.required_i64("time", "clock_sample_max_age_ms")?,
         };
 
         let database = DatabaseConfig {
@@ -170,7 +200,9 @@ impl Config {
 
         Ok(Self {
             mode,
+            venue,
             wallet,
+            time,
             database,
             present_sections: parsed.section_names(),
         })

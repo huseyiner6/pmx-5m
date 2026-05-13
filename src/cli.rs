@@ -2,6 +2,13 @@ use crate::config::{Config, ConfigError};
 use crate::risk::kill_switch::{
     first_run_block, write_stop_trading_with_audit, KillSwitchError, RunBlock, StopTradingFile,
 };
+use crate::time::clock_skew_guard::{
+    aggregate_time_report, evaluate_http_date_offset, evaluate_ntp, evaluate_server_offset,
+    ClockSkewThresholds, TimeCheckStatus,
+};
+use crate::time::monotonic_clock::{MonotonicClock, SystemMonotonicClock};
+use crate::time::ntp_monitor::NtpMonitor;
+use crate::venue::server_time::{unix_time_ms, ServerTimeClient, ServerTimeError};
 use crate::wallet::key_manager::{KeyManager, KeyManagerError};
 use crate::wallet::signer_health::SignerHealthReport;
 use std::io::{self, Write};
@@ -101,7 +108,7 @@ where
     match args[0].as_str() {
         "setup" => setup_command(&args[1..], output),
         "doctor" => doctor_command(&args[1..], output),
-        "latency-probe" => future_stub("latency-probe", 3, output),
+        "latency-probe" => latency_probe_command(&args[1..], output),
         "shadow" => shadow_command(&args[1..], output),
         "run" => run_command(&args[1..], output),
         "panic" => panic_command(&args[1..], output),
@@ -115,7 +122,7 @@ where
 pub fn help_text() -> String {
     let commands = REQUIRED_COMMANDS.join("\n  ");
     format!(
-        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
+        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m latency-probe --time-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
     )
 }
 
@@ -134,6 +141,10 @@ fn setup_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, 
 fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {
     if has_flag(args, "--secrets-check") {
         return doctor_secrets_check_with_env(|name| std::env::var(name).ok(), output);
+    }
+
+    if has_flag(args, "--time") {
+        return doctor_time(output);
     }
 
     if !has_flag(args, "--offline") {
@@ -157,7 +168,7 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
                  {{\"name\":\"config\",\"status\":\"pass\",\"source\":\"config.example.toml\"}},\
                  {{\"name\":\"sqlite_config\",\"status\":\"pass\",\"path\":\"{db_path}\",\"wal\":{}}},\
                  {{\"name\":\"key_manager\",\"status\":\"{key_status}\",\"reason\":\"{}\"}},\
-                 {{\"name\":\"time_authority\",\"status\":\"fail\",\"reason\":\"NOT_IMPLEMENTED_UNTIL_SPRINT_3\"}},\
+                 {{\"name\":\"time_authority\",\"status\":\"fail\",\"reason\":\"RUN_DOCTOR_TIME_FOR_DETAILS\"}},\
                  {{\"name\":\"venue_readonly\",\"status\":\"fail\",\"reason\":\"NOT_IMPLEMENTED_UNTIL_SPRINT_4\"}}\
                  ],\"panic\":false,\"secrets_logged\":false}}",
                 config.database.wal, signer_health.reason
@@ -175,6 +186,124 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
     }
 
     Ok(ExitCode::from(1))
+}
+
+fn doctor_time<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+    let thresholds = ClockSkewThresholds {
+        warn_server_offset_ms: config.time.warn_server_offset_ms,
+        max_server_offset_ms: config.time.max_server_offset_ms,
+        max_http_date_offset_ms: config.time.max_server_offset_ms,
+    };
+
+    let monotonic_clock = SystemMonotonicClock::start();
+    let _monotonic_sample = monotonic_clock.now();
+    let os_time_ms = match unix_time_ms() {
+        Ok(value) => value,
+        Err(error) => {
+            writeln!(
+                output,
+                "{{\"verdict\":\"FAIL\",\"command\":\"doctor\",\"time\":true,\
+                 \"checks\":[{{\"name\":\"system_time\",\"status\":\"FAIL\",\"reason\":\"{}\"}}]}}",
+                json_escape(&error.to_string())
+            )?;
+            return Ok(ExitCode::from(1));
+        }
+    };
+
+    let ntp_status = NtpMonitor::detect();
+    let server_time_ms = match configured_i64("PMX5M_POLYMARKET_SERVER_TIME_MS") {
+        Some(value) => Some(value),
+        None if live_readonly_enabled() => {
+            let client = ServerTimeClient::new(config.venue.clob_base_url.clone());
+            match client.observe_with_curl(&monotonic_clock) {
+                Ok(observation) => Some(observation.server_time_ms),
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    let http_date_time_ms = configured_i64("PMX5M_HTTP_DATE_TIME_MS");
+    let checks = [
+        time_check_json(
+            "monotonic_clock",
+            "GREEN",
+            "MONOTONIC_CLOCK_AVAILABLE",
+            None,
+            None,
+        ),
+        check_to_json(&evaluate_ntp(ntp_status.clone())),
+        check_to_json(&evaluate_server_offset(
+            os_time_ms,
+            server_time_ms,
+            thresholds,
+        )),
+        check_to_json(&evaluate_http_date_offset(
+            os_time_ms,
+            http_date_time_ms,
+            thresholds,
+        )),
+    ];
+
+    let report = aggregate_time_report(vec![
+        evaluate_ntp(ntp_status),
+        evaluate_server_offset(os_time_ms, server_time_ms, thresholds),
+        evaluate_http_date_offset(os_time_ms, http_date_time_ms, thresholds),
+    ]);
+    let checks_json = checks.join(",");
+    writeln!(
+        output,
+        "{{\"verdict\":\"{}\",\"command\":\"doctor\",\"time\":true,\
+         \"checks\":[{}],\"unknown\":false}}",
+        report.status_text(),
+        checks_json
+    )?;
+
+    if report.verdict == TimeCheckStatus::Fail {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn latency_probe_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {
+    if !has_flag(args, "--time-only") {
+        return future_stub("latency-probe", 8, output);
+    }
+
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+    let clock = SystemMonotonicClock::start();
+    let client = ServerTimeClient::new(config.venue.clob_base_url);
+
+    match client.observe_with_curl(&clock) {
+        Ok(observation) => {
+            writeln!(
+                output,
+                "{{\"verdict\":\"GREEN\",\"command\":\"latency-probe\",\"time_only\":true,\
+                 \"live_readonly\":true,\"server_time_rtt_ms\":{},\"exchange_offset_ms\":{}}}",
+                observation.rtt_ms, observation.exchange_offset_ms
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(ServerTimeError::LiveReadonlyDisabled) => {
+            writeln!(
+                output,
+                "{{\"verdict\":\"WARN\",\"command\":\"latency-probe\",\"time_only\":true,\
+                 \"live_readonly\":false,\"reason\":\"LIVE_READONLY_DISABLED\",\
+                 \"monotonic_clock\":\"GREEN\"}}"
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            writeln!(
+                output,
+                "{{\"verdict\":\"FAIL\",\"command\":\"latency-probe\",\"time_only\":true,\
+                 \"live_readonly\":true,\"reason\":\"{}\"}}",
+                json_escape(&error.to_string())
+            )?;
+            Ok(ExitCode::from(1))
+        }
+    }
 }
 
 pub fn doctor_secrets_check_with_env<W, F>(
@@ -324,6 +453,51 @@ fn option_value<'a>(args: &'a [String], option: &str) -> Option<&'a str> {
             None
         }
     })
+}
+
+fn configured_i64(name: &str) -> Option<i64> {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+}
+
+fn live_readonly_enabled() -> bool {
+    std::env::var("PMX5M_LIVE_READONLY").ok().as_deref() == Some("1")
+}
+
+fn check_to_json(check: &crate::time::clock_skew_guard::TimeCheck) -> String {
+    time_check_json(
+        check.name,
+        check.status.as_str(),
+        check.reason,
+        check.observed_ms,
+        check.threshold_ms,
+    )
+}
+
+fn time_check_json(
+    name: &str,
+    status: &str,
+    reason: &str,
+    observed_ms: Option<i64>,
+    threshold_ms: Option<i64>,
+) -> String {
+    format!(
+        "{{\"name\":\"{}\",\"status\":\"{}\",\"reason\":\"{}\",\
+         \"observed_ms\":{},\"threshold_ms\":{}}}",
+        json_escape(name),
+        json_escape(status),
+        json_escape(reason),
+        optional_i64_json(observed_ms),
+        optional_i64_json(threshold_ms)
+    )
+}
+
+fn optional_i64_json(value: Option<i64>) -> String {
+    match value {
+        Some(value) => value.to_string(),
+        None => "null".to_string(),
+    }
 }
 
 fn json_escape(value: &str) -> String {
