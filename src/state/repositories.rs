@@ -37,6 +37,7 @@ pub struct SprintCursor {
 pub enum RepositoryError {
     Sqlite(SqliteError),
     InvalidSprintCursor(String),
+    UnsafeReportValue(String),
 }
 
 impl fmt::Display for RepositoryError {
@@ -46,6 +47,7 @@ impl fmt::Display for RepositoryError {
             Self::InvalidSprintCursor(message) => {
                 write!(formatter, "invalid sprint cursor: {message}")
             }
+            Self::UnsafeReportValue(message) => write!(formatter, "unsafe report value: {message}"),
         }
     }
 }
@@ -163,6 +165,103 @@ pub fn record_sprint_cursor(
     Ok(())
 }
 
+pub fn record_stop_trading_event(
+    connection: &SqliteConnection,
+    reason: &str,
+    dry_run: bool,
+) -> Result<(), RepositoryError> {
+    let dry_run_value = if dry_run { 1 } else { 0 };
+    let sql = format!(
+        "INSERT INTO stop_trading_events (reason, dry_run) VALUES ({}, {dry_run_value});",
+        sql_quote(reason)
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WalletSnapshotRecord {
+    pub run_id: String,
+    pub wallet_address: String,
+    pub p_usd_balance: String,
+    pub native_balance: String,
+    pub unresolved_position_value: String,
+    pub manual_delta_detected: bool,
+    pub timestamp_ms: i64,
+    pub raw_payload_hash: String,
+}
+
+impl WalletSnapshotRecord {
+    pub fn to_secret_safe_json(&self) -> Result<String, RepositoryError> {
+        ensure_secret_safe("wallet_address", &self.wallet_address)?;
+        ensure_secret_safe("p_usd_balance", &self.p_usd_balance)?;
+        ensure_secret_safe("native_balance", &self.native_balance)?;
+        ensure_secret_safe("unresolved_position_value", &self.unresolved_position_value)?;
+        ensure_secret_safe("raw_payload_hash", &self.raw_payload_hash)?;
+
+        Ok(format!(
+            "{{\"run_id\":\"{}\",\"wallet_address\":\"{}\",\"p_usd_balance\":\"{}\",\
+             \"native_balance\":\"{}\",\"unresolved_position_value\":\"{}\",\
+             \"manual_delta_detected\":{},\"timestamp_ms\":{},\"raw_payload_hash\":\"{}\"}}",
+            json_escape(&self.run_id),
+            json_escape(&self.wallet_address),
+            json_escape(&self.p_usd_balance),
+            json_escape(&self.native_balance),
+            json_escape(&self.unresolved_position_value),
+            self.manual_delta_detected,
+            self.timestamp_ms,
+            json_escape(&self.raw_payload_hash)
+        ))
+    }
+}
+
+pub fn record_wallet_snapshot(
+    connection: &SqliteConnection,
+    snapshot: &WalletSnapshotRecord,
+) -> Result<(), RepositoryError> {
+    let manual_delta = if snapshot.manual_delta_detected { 1 } else { 0 };
+    let sql = format!(
+        "INSERT INTO wallet_snapshots \
+         (run_id, wallet_address, p_usd_balance, native_balance, unresolved_position_value, \
+         manual_delta_detected, timestamp_ms, raw_payload_hash) VALUES \
+         ({}, {}, {}, {}, {}, {manual_delta}, {}, {});",
+        sql_quote(&snapshot.run_id),
+        sql_quote(&snapshot.wallet_address),
+        sql_quote(&snapshot.p_usd_balance),
+        sql_quote(&snapshot.native_balance),
+        sql_quote(&snapshot.unresolved_position_value),
+        snapshot.timestamp_ms,
+        sql_quote(&snapshot.raw_payload_hash)
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+fn ensure_secret_safe(field: &str, value: &str) -> Result<(), RepositoryError> {
+    if contains_private_key_pattern(value) {
+        Err(RepositoryError::UnsafeReportValue(format!(
+            "{field} contains private key-shaped material"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn contains_private_key_pattern(value: &str) -> bool {
+    let chars = value.chars().collect::<Vec<char>>();
+    if chars.len() < 66 {
+        return false;
+    }
+
+    chars.windows(66).any(|window| {
+        window[0] == '0'
+            && window[1] == 'x'
+            && window[2..]
+                .iter()
+                .all(|character| character.is_ascii_hexdigit())
+    })
+}
+
 fn sql_quote(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('\'');
@@ -175,4 +274,19 @@ fn sql_quote(value: &str) -> String {
     }
     quoted.push('\'');
     quoted
+}
+
+fn json_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }

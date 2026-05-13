@@ -151,6 +151,15 @@ impl SqliteConnection {
         self.execute_batch(migration_0001_sql())
     }
 
+    pub fn apply_migration_0002(&self) -> Result<(), SqliteError> {
+        self.execute_batch(migration_0002_sql())
+    }
+
+    pub fn apply_all_migrations(&self) -> Result<(), SqliteError> {
+        self.apply_migration_0001()?;
+        self.apply_migration_0002()
+    }
+
     pub fn enable_wal(&self) -> Result<(), SqliteError> {
         let _observed = self.query_single_text("PRAGMA journal_mode = WAL;")?;
         let journal_mode = self.journal_mode()?;
@@ -262,7 +271,7 @@ impl Drop for Statement {
 
 pub fn initialize_database(path: &Path, wal: bool) -> Result<SqliteConnection, SqliteError> {
     let connection = SqliteConnection::open(path)?;
-    connection.apply_migration_0001()?;
+    connection.apply_all_migrations()?;
     if wal {
         connection.enable_wal()?;
     }
@@ -271,6 +280,10 @@ pub fn initialize_database(path: &Path, wal: bool) -> Result<SqliteConnection, S
 
 pub fn migration_0001_sql() -> &'static str {
     include_str!("../../migrations/0001_init.sql")
+}
+
+pub fn migration_0002_sql() -> &'static str {
+    include_str!("../../migrations/0002_security.sql")
 }
 
 fn is_safe_identifier(value: &str) -> bool {

@@ -7,6 +7,12 @@ description = "PMX-5M strict live execution engine foundations"
 license = "UNLICENSED"
 publish = false
 
+[dependencies]
+tracing = "0.1"
+
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
 [lib]
 name = "pmx5m"
 path = "src/lib.rs"
