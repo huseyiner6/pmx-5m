@@ -19,5 +19,7 @@ jobs:
         run: cargo clippy --workspace -- -D warnings
       - name: Tests
         run: cargo test --workspace
+      - name: Secret tests
+        run: RUST_LOG=debug cargo test secret -- --nocapture
       - name: Secret scan
         run: ./scripts/secret_scan.sh

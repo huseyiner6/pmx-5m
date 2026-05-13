@@ -1,6 +1,6 @@
-.PHONY: verify fmt clippy test secret-scan help setup-dry-run doctor-offline
+.PHONY: verify fmt clippy test secret-test secret-scan help setup-dry-run doctor-offline
 
-verify: fmt clippy test secret-scan
+verify: fmt clippy test secret-test secret-scan
 
 fmt:
 	cargo fmt --check
@@ -10,6 +10,9 @@ clippy:
 
 test:
 	cargo test --workspace
+
+secret-test:
+	RUST_LOG=debug cargo test secret -- --nocapture
 
 secret-scan:
 	./scripts/secret_scan.sh
