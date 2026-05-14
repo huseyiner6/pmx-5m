@@ -11,7 +11,8 @@ use pmx5m::time::monotonic_clock::{
     rtt_ms, MonotonicClock, MonotonicTimestamp, SystemMonotonicClock,
 };
 use pmx5m::time::ntp_monitor::NtpSyncStatus;
-use pmx5m::venue::server_time::{parse_server_time_ms, ServerTimeClient};
+use pmx5m::venue::polymarket_client::PolymarketReadonlyClient;
+use pmx5m::venue::server_time::parse_server_time_ms;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -111,8 +112,8 @@ fn live_readonly_server_time_hits_time_when_enabled() {
     }
 
     let clock = SystemMonotonicClock::start();
-    let client = ServerTimeClient::new("https://clob.polymarket.com".to_string());
-    let observation = client.observe_with_curl(&clock).unwrap();
+    let client = PolymarketReadonlyClient::new("https://clob.polymarket.com".to_string()).unwrap();
+    let observation = client.server_time(&clock).unwrap();
 
     assert!(observation.server_time_ms > 0);
     assert!(observation.rtt_ms >= 0);

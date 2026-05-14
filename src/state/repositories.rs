@@ -1,6 +1,7 @@
 use crate::state::sqlite::{SqliteConnection, SqliteError};
 use crate::time::exchange_time::ClockSample;
 use std::fmt;
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SprintStatus {
@@ -39,6 +40,7 @@ pub enum RepositoryError {
     Sqlite(SqliteError),
     InvalidSprintCursor(String),
     UnsafeReportValue(String),
+    ArtifactMissing(String),
 }
 
 impl fmt::Display for RepositoryError {
@@ -49,6 +51,9 @@ impl fmt::Display for RepositoryError {
                 write!(formatter, "invalid sprint cursor: {message}")
             }
             Self::UnsafeReportValue(message) => write!(formatter, "unsafe report value: {message}"),
+            Self::ArtifactMissing(path) => {
+                write!(formatter, "artifact file does not exist: {path}")
+            }
         }
     }
 }
@@ -258,6 +263,41 @@ pub fn record_clock_sample(
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawPayloadIndexRecord {
+    pub run_id: String,
+    pub source: String,
+    pub endpoint_or_stream: String,
+    pub condition_id: Option<String>,
+    pub token_id: Option<String>,
+    pub payload_hash: String,
+    pub file_path: String,
+}
+
+pub fn record_raw_payload_index(
+    connection: &SqliteConnection,
+    record: &RawPayloadIndexRecord,
+) -> Result<(), RepositoryError> {
+    if !Path::new(&record.file_path).exists() {
+        return Err(RepositoryError::ArtifactMissing(record.file_path.clone()));
+    }
+
+    let sql = format!(
+        "INSERT INTO raw_payload_index \
+         (run_id, source, endpoint_or_stream, condition_id, token_id, payload_hash, file_path) \
+         VALUES ({}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_quote(&record.source),
+        sql_quote(&record.endpoint_or_stream),
+        sql_optional_text(record.condition_id.as_deref()),
+        sql_optional_text(record.token_id.as_deref()),
+        sql_quote(&record.payload_hash),
+        sql_quote(&record.file_path)
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
 fn ensure_secret_safe(field: &str, value: &str) -> Result<(), RepositoryError> {
     if contains_private_key_pattern(value) {
         Err(RepositoryError::UnsafeReportValue(format!(
@@ -300,6 +340,13 @@ fn sql_quote(value: &str) -> String {
 fn sql_optional_i64(value: Option<i64>) -> String {
     match value {
         Some(value) => value.to_string(),
+        None => "NULL".to_string(),
+    }
+}
+
+fn sql_optional_text(value: Option<&str>) -> String {
+    match value {
+        Some(value) => sql_quote(value),
         None => "NULL".to_string(),
     }
 }

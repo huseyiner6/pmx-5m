@@ -8,7 +8,8 @@ use crate::time::clock_skew_guard::{
 };
 use crate::time::monotonic_clock::{MonotonicClock, SystemMonotonicClock};
 use crate::time::ntp_monitor::NtpMonitor;
-use crate::venue::server_time::{unix_time_ms, ServerTimeClient, ServerTimeError};
+use crate::venue::polymarket_client::{PolymarketClientError, PolymarketReadonlyClient};
+use crate::venue::server_time::unix_time_ms;
 use crate::wallet::key_manager::{KeyManager, KeyManagerError};
 use crate::wallet::signer_health::SignerHealthReport;
 use std::io::{self, Write};
@@ -35,6 +36,7 @@ pub enum CliError {
     Config(ConfigError),
     KeyManager(KeyManagerError),
     KillSwitch(KillSwitchError),
+    Venue(PolymarketClientError),
     Usage(String),
 }
 
@@ -45,6 +47,7 @@ impl CliError {
             Self::Config(_) => "CONFIG_ERROR",
             Self::KeyManager(error) => error.code(),
             Self::KillSwitch(_) => "KILL_SWITCH_ERROR",
+            Self::Venue(_) => "VENUE_READONLY_ERROR",
             Self::Usage(_) => "USAGE_ERROR",
         }
     }
@@ -55,6 +58,7 @@ impl CliError {
             Self::Config(error) => error.to_string(),
             Self::KeyManager(error) => error.safe_message().to_string(),
             Self::KillSwitch(error) => error.to_string(),
+            Self::Venue(error) => error.to_string(),
             Self::Usage(message) => message.clone(),
         }
     }
@@ -92,6 +96,12 @@ impl From<KillSwitchError> for CliError {
     }
 }
 
+impl From<PolymarketClientError> for CliError {
+    fn from(value: PolymarketClientError) -> Self {
+        Self::Venue(value)
+    }
+}
+
 pub fn run<I, S, W>(args: I, output: &mut W) -> Result<ExitCode, CliError>
 where
     I: IntoIterator<Item = S>,
@@ -122,7 +132,7 @@ where
 pub fn help_text() -> String {
     let commands = REQUIRED_COMMANDS.join("\n  ");
     format!(
-        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m latency-probe --time-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
+        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m latency-probe --time-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
     )
 }
 
@@ -147,6 +157,10 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
         return doctor_time(output);
     }
 
+    if has_flag(args, "--venue-readonly") {
+        return doctor_venue_readonly(output);
+    }
+
     if !has_flag(args, "--offline") {
         return future_stub("doctor", 2, output);
     }
@@ -169,7 +183,7 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
                  {{\"name\":\"sqlite_config\",\"status\":\"pass\",\"path\":\"{db_path}\",\"wal\":{}}},\
                  {{\"name\":\"key_manager\",\"status\":\"{key_status}\",\"reason\":\"{}\"}},\
                  {{\"name\":\"time_authority\",\"status\":\"fail\",\"reason\":\"RUN_DOCTOR_TIME_FOR_DETAILS\"}},\
-                 {{\"name\":\"venue_readonly\",\"status\":\"fail\",\"reason\":\"NOT_IMPLEMENTED_UNTIL_SPRINT_4\"}}\
+                 {{\"name\":\"venue_readonly\",\"status\":\"fail\",\"reason\":\"RUN_DOCTOR_VENUE_READONLY_FOR_DETAILS\"}}\
                  ],\"panic\":false,\"secrets_logged\":false}}",
                 config.database.wal, signer_health.reason
             )?;
@@ -186,6 +200,56 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
     }
 
     Ok(ExitCode::from(1))
+}
+
+fn doctor_venue_readonly<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+    let client = PolymarketReadonlyClient::new(config.venue.clob_base_url)?;
+    let clock = SystemMonotonicClock::start();
+
+    match client.server_time(&clock) {
+        Ok(observation) => {
+            writeln!(
+                output,
+                "{{\"status\":\"pass\",\"command\":\"doctor\",\"venue_readonly\":true,\
+                 \"sdk_version\":\"{}\",\"client_initialized\":true,\
+                 \"server_time_status\":\"pass\",\"server_time_rtt_ms\":{},\
+                 \"exchange_offset_ms\":{},\"base_url\":\"{}\"}}",
+                crate::venue::polymarket_client::SDK_VERSION_LOCK,
+                observation.rtt_ms,
+                observation.exchange_offset_ms,
+                json_escape(client.base_url())
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(PolymarketClientError::ServerTime(
+            crate::venue::server_time::ServerTimeError::LiveReadonlyDisabled,
+        )) => {
+            writeln!(
+                output,
+                "{{\"status\":\"warn\",\"command\":\"doctor\",\"venue_readonly\":true,\
+                 \"sdk_version\":\"{}\",\"client_initialized\":true,\
+                 \"server_time_status\":\"skipped\",\"reason\":\"LIVE_READONLY_DISABLED\",\
+                 \"base_url\":\"{}\"}}",
+                crate::venue::polymarket_client::SDK_VERSION_LOCK,
+                json_escape(client.base_url())
+            )?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            writeln!(
+                output,
+                "{{\"status\":\"fail\",\"command\":\"doctor\",\"venue_readonly\":true,\
+                 \"sdk_version\":\"{}\",\"client_initialized\":true,\
+                 \"server_time_status\":\"fail\",\"reason\":\"{}\",\
+                 \"base_url\":\"{}\"}}",
+                crate::venue::polymarket_client::SDK_VERSION_LOCK,
+                json_escape(&error.to_string()),
+                json_escape(client.base_url())
+            )?;
+            Ok(ExitCode::from(1))
+        }
+    }
 }
 
 fn doctor_time<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
@@ -215,8 +279,8 @@ fn doctor_time<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
     let server_time_ms = match configured_i64("PMX5M_POLYMARKET_SERVER_TIME_MS") {
         Some(value) => Some(value),
         None if live_readonly_enabled() => {
-            let client = ServerTimeClient::new(config.venue.clob_base_url.clone());
-            match client.observe_with_curl(&monotonic_clock) {
+            let client = PolymarketReadonlyClient::new(config.venue.clob_base_url.clone())?;
+            match client.server_time(&monotonic_clock) {
                 Ok(observation) => Some(observation.server_time_ms),
                 Err(_) => None,
             }
@@ -273,9 +337,9 @@ fn latency_probe_command<W: Write>(args: &[String], output: &mut W) -> Result<Ex
 
     let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
     let clock = SystemMonotonicClock::start();
-    let client = ServerTimeClient::new(config.venue.clob_base_url);
+    let client = PolymarketReadonlyClient::new(config.venue.clob_base_url)?;
 
-    match client.observe_with_curl(&clock) {
+    match client.server_time(&clock) {
         Ok(observation) => {
             writeln!(
                 output,
@@ -285,7 +349,9 @@ fn latency_probe_command<W: Write>(args: &[String], output: &mut W) -> Result<Ex
             )?;
             Ok(ExitCode::SUCCESS)
         }
-        Err(ServerTimeError::LiveReadonlyDisabled) => {
+        Err(crate::venue::polymarket_client::PolymarketClientError::ServerTime(
+            crate::venue::server_time::ServerTimeError::LiveReadonlyDisabled,
+        )) => {
             writeln!(
                 output,
                 "{{\"verdict\":\"WARN\",\"command\":\"latency-probe\",\"time_only\":true,\
