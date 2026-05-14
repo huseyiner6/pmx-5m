@@ -3,6 +3,10 @@ use crate::execution::rate_limited_client::{CurlTransport, RateLimitedClient};
 use crate::risk::kill_switch::{
     first_run_block, write_stop_trading_with_audit, KillSwitchError, RunBlock, StopTradingFile,
 };
+use crate::state::repositories::{
+    record_market_window, record_raw_payload_index, MarketWindowRecord, RawPayloadIndexRecord,
+};
+use crate::state::sqlite::initialize_database;
 use crate::time::clock_skew_guard::{
     aggregate_time_report, evaluate_http_date_offset, evaluate_ntp, evaluate_server_offset,
     ClockSkewThresholds, TimeCheckStatus,
@@ -10,12 +14,14 @@ use crate::time::clock_skew_guard::{
 use crate::time::monotonic_clock::{MonotonicClock, SystemMonotonicClock};
 use crate::time::ntp_monitor::NtpMonitor;
 use crate::venue::market_discovery::discover_candidates;
-use crate::venue::market_rules::{MarketRules, MarketVerdict};
+use crate::venue::market_rules::{compute_window_key, MarketRules, MarketVerdict};
 use crate::venue::polymarket_client::{PolymarketClientError, PolymarketReadonlyClient};
 use crate::venue::raw_endpoint::RawEndpointClient;
 use crate::venue::server_time::unix_time_ms;
 use crate::wallet::key_manager::{KeyManager, KeyManagerError};
 use crate::wallet::signer_health::SignerHealthReport;
+use std::collections::BTreeMap;
+use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -425,7 +431,7 @@ fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
 }
 
 fn shadow_discover_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, CliError> {
-    if std::env::var("PMX5M_LIVE_READONLY").ok().as_deref() != Some("1") {
+    if !live_readonly_enabled() {
         writeln!(
             output,
             "{{\"status\":\"warn\",\"command\":\"shadow\",\"discover_only\":true,\
@@ -441,30 +447,221 @@ fn shadow_discover_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCo
         min_time_remaining_s: config.market.min_time_remaining_s,
         max_time_remaining_s: config.market.max_time_remaining_s,
     };
+    let rules_hash_hex = format!("{:016x}", rules.rules_hash());
+
+    let connection = initialize_database(&config.database.path, config.database.wal)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
 
     let clock = SystemMonotonicClock::start();
     let now_ms = unix_time_ms().map_err(|e| CliError::Usage(e.to_string()))?;
+    let run_id = format!("shadow-discover-{now_ms}");
+    let version = env!("CARGO_PKG_VERSION");
+
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO runs \
+             (run_id, profile, mode, started_at, git_commit, config_hash, binary_version) \
+             VALUES ('{run_id}', 'shadow-readonly', 'discover_only', \
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'unknown', \
+             'pmx5m-v{version}', '{version}');"
+        ))
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let raw_dir = Path::new("artifacts/sprint_5/raw_payloads");
+    let norm_dir = Path::new("artifacts/sprint_5/normalized");
+    let dump_dir = Path::new("artifacts/sprint_5/sqlite_dump");
+    fs::create_dir_all(raw_dir)?;
+    fs::create_dir_all(norm_dir)?;
+    fs::create_dir_all(dump_dir)?;
 
     let raw_client = RawEndpointClient::new(
         config.venue.clob_base_url.clone(),
         RateLimitedClient::new(CurlTransport, 2),
     );
 
-    let results = discover_candidates(&raw_client, &rules, &clock, now_ms, windows)
-        .map_err(|e| CliError::Usage(e.to_string()))?;
+    let results = match discover_candidates(&raw_client, &rules, &clock, now_ms, windows) {
+        Ok(r) => r,
+        Err(e) => {
+            let evidence = format!(
+                "# Sprint 5 BLOCKED\n\n\
+                 `pmx5m shadow --discover-only --windows {windows}` \
+                 failed at live CLOB endpoint.\n\n\
+                 ## Error\n\n```\n{e}\n```\n\n\
+                 ## Action\n\nVerify network access to the Polymarket CLOB API and retry.\n"
+            );
+            let _ = fs::write("BLOCKED_WITH_EVIDENCE.md", evidence);
+            let _ = fs::write(
+                "SPRINT_CURSOR.md",
+                "current_sprint: 5\nlast_closed_sprint: 4\n\
+                 last_closed_commit: 6400da45acd105ecaad112e3d5a8f50683578d3e\n\
+                 sprint_status: BLOCKED\nnext_required_sprint: 5\n\
+                 blocked_reason: LIVE_ENDPOINT_FAILED\n\
+                 blocked_evidence_file: BLOCKED_WITH_EVIDENCE.md\n",
+            );
+            writeln!(
+                output,
+                "{{\"status\":\"blocked\",\"command\":\"shadow\",\"discover_only\":true,\
+                 \"windows_requested\":{windows},\"reason\":\"LIVE_ENDPOINT_FAILED\",\
+                 \"error\":\"{}\",\"evidence\":\"BLOCKED_WITH_EVIDENCE.md\"}}",
+                json_escape(&e.to_string())
+            )?;
+            return Ok(ExitCode::from(1));
+        }
+    };
 
-    let valid_count = results
+    let mut valid_count = 0usize;
+    let mut reject_dist: BTreeMap<String, usize> = BTreeMap::new();
+    let mut norm_entries: Vec<String> = Vec::with_capacity(results.len());
+
+    for (idx, disc) in results.iter().enumerate() {
+        let raw = &disc.raw_market;
+        let hash = raw.payload_hash();
+        let slug_safe: String = raw
+            .market_slug
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let fname = format!("live_{idx:02}_{slug_safe}.json");
+        let fpath = raw_dir.join(&fname);
+        let file_written = fs::write(&fpath, &raw.raw_json).is_ok();
+
+        if file_written {
+            let cid_opt = if raw.condition_id.is_empty() {
+                None
+            } else {
+                Some(raw.condition_id.clone())
+            };
+            let _ = record_raw_payload_index(
+                &connection,
+                &RawPayloadIndexRecord {
+                    run_id: run_id.clone(),
+                    source: "venue".to_string(),
+                    endpoint_or_stream: "/markets".to_string(),
+                    condition_id: cid_opt,
+                    token_id: None,
+                    payload_hash: hash.clone(),
+                    file_path: fpath.display().to_string(),
+                },
+            );
+        }
+
+        let verdict_str = disc.verdict.verdict_str().to_string();
+        let reject_reason_opt = disc.verdict.reject_reason_str().map(str::to_string);
+
+        if let Some(reason_str) = disc.verdict.reject_reason_str() {
+            *reject_dist.entry(reason_str.to_string()).or_insert(0) += 1;
+        }
+
+        let (window_key, condition_id_rec, up_token, down_token, end_ms_opt, rem_s_opt) =
+            match &disc.verdict {
+                MarketVerdict::ValidTradableCandidate {
+                    window_key,
+                    condition_id,
+                    up_token_id,
+                    down_token_id,
+                    end_time_ms,
+                    time_remaining_s,
+                } => {
+                    valid_count += 1;
+                    (
+                        window_key.clone(),
+                        condition_id.clone(),
+                        Some(up_token_id.clone()),
+                        Some(down_token_id.clone()),
+                        Some(*end_time_ms),
+                        Some(*time_remaining_s),
+                    )
+                }
+                MarketVerdict::Rejected { market_slug, .. } => {
+                    let cid = if raw.condition_id.is_empty() {
+                        market_slug.clone()
+                    } else {
+                        raw.condition_id.clone()
+                    };
+                    let wk =
+                        compute_window_key(&cid, rules.rules_hash(), raw.end_time_ms.unwrap_or(0));
+                    (
+                        wk,
+                        cid,
+                        None::<String>,
+                        None::<String>,
+                        raw.end_time_ms,
+                        None::<i64>,
+                    )
+                }
+            };
+
+        let _ = record_market_window(
+            &connection,
+            &MarketWindowRecord {
+                run_id: run_id.clone(),
+                window_key,
+                condition_id: condition_id_rec.clone(),
+                market_slug: raw.market_slug.clone(),
+                up_token_id: up_token,
+                down_token_id: down_token,
+                end_time_ms: end_ms_opt,
+                time_remaining_s: rem_s_opt,
+                rules_hash: rules_hash_hex.clone(),
+                verdict: verdict_str.clone(),
+                reject_reason: reject_reason_opt.clone(),
+                raw_payload_hash: hash.clone(),
+            },
+        );
+
+        let reason_json = reject_reason_opt
+            .as_deref()
+            .map(|r| format!("\"{}\"", r))
+            .unwrap_or_else(|| "null".to_string());
+        norm_entries.push(format!(
+            "{{\"market_slug\":\"{}\",\"verdict\":\"{verdict_str}\",\
+             \"reject_reason\":{reason_json},\"condition_id\":\"{}\"}}",
+            json_escape(&raw.market_slug),
+            json_escape(&condition_id_rec)
+        ));
+    }
+
+    let total = results.len();
+    let rejected = total - valid_count;
+
+    let norm_content = format!(
+        "{{\"run_id\":\"{run_id}\",\"now_ms\":{now_ms},\
+         \"total\":{total},\"valid\":{valid_count},\"rejected\":{rejected},\
+         \"markets\":[{}]}}",
+        norm_entries.join(",")
+    );
+    let _ = fs::write(norm_dir.join(format!("{run_id}.json")), &norm_content);
+
+    let mw_q = format!("SELECT COUNT(*) FROM market_windows WHERE run_id = '{run_id}';");
+    let pi_q = format!("SELECT COUNT(*) FROM raw_payload_index WHERE run_id = '{run_id}';");
+    let mw_count = connection.query_single_i64(&mw_q).unwrap_or(0);
+    let pi_count = connection.query_single_i64(&pi_q).unwrap_or(0);
+    let _ = fs::write(
+        dump_dir.join(format!("{run_id}.json")),
+        format!(
+            "{{\"run_id\":\"{run_id}\",\
+             \"market_windows\":{mw_count},\"raw_payload_index\":{pi_count}}}"
+        ),
+    );
+
+    let dist_pairs: Vec<String> = reject_dist
         .iter()
-        .filter(|r| matches!(r.verdict, MarketVerdict::ValidTradableCandidate { .. }))
-        .count();
-    let rejected_count = results.len() - valid_count;
-
+        .map(|(k, v)| format!("\"{}\":{v}", k))
+        .collect();
     writeln!(
         output,
         "{{\"status\":\"ok\",\"command\":\"shadow\",\"discover_only\":true,\
-         \"windows_requested\":{windows},\"candidates_fetched\":{},\
-         \"valid\":{valid_count},\"rejected\":{rejected_count}}}",
-        results.len()
+         \"windows_requested\":{windows},\"candidates_fetched\":{total},\
+         \"valid\":{valid_count},\"rejected\":{rejected},\
+         \"raw_payload_index_rows\":{pi_count},\"market_windows_rows\":{mw_count},\
+         \"reject_distribution\":{{{}}}}}",
+        dist_pairs.join(",")
     )?;
     Ok(ExitCode::SUCCESS)
 }
