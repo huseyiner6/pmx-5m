@@ -1,5 +1,5 @@
 use crate::execution::rate_limited_client::{
-    RateLimitError, RateLimitedClient, RestMethod, RestRequest, RestTransport,
+    RateLimitError, RateLimitedClient, RestMethod, RestRequest, RestResponse, RestTransport,
 };
 use crate::time::monotonic_clock::MonotonicClock;
 use crate::venue::error_map::{map_status, VenueError};
@@ -56,6 +56,10 @@ impl<T> RawEndpointClient<T> {
 }
 
 impl<T: RestTransport> RawEndpointClient<T> {
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn execute<E, C>(&self, endpoint: &E, clock: &C) -> Result<E::Response, RawEndpointError>
     where
         E: TypedRawEndpoint,
@@ -76,6 +80,17 @@ impl<T: RestTransport> RawEndpointClient<T> {
         }
 
         endpoint.parse_response(&response.body, response.rtt_ms)
+    }
+
+    pub fn execute_raw<C: MonotonicClock>(
+        &self,
+        request: &RestRequest,
+        clock: &C,
+    ) -> Result<RestResponse, RawEndpointError> {
+        ensure_registered_path(registered_path_from_url(&request.url))?;
+        self.rate_limited_client
+            .execute_read(request, clock)
+            .map_err(RawEndpointError::RateLimitedClient)
     }
 }
 
@@ -113,8 +128,9 @@ pub fn ensure_registered_path(path: &str) -> Result<(), RawEndpointError> {
         });
     }
 
-    match path {
-        "/time" => Ok(()),
+    let base_path = path.split('?').next().unwrap_or(path);
+    match base_path {
+        "/time" | "/markets" => Ok(()),
         _ => Err(RawEndpointError::UnregisteredEndpoint {
             path: path.to_string(),
         }),
@@ -124,4 +140,15 @@ pub fn ensure_registered_path(path: &str) -> Result<(), RawEndpointError> {
 fn endpoint_url(base_url: &str, path: &str) -> Result<String, RawEndpointError> {
     ensure_registered_path(path)?;
     Ok(format!("{}{}", base_url.trim_end_matches('/'), path))
+}
+
+fn registered_path_from_url(url: &str) -> &str {
+    url.find("//")
+        .and_then(|scheme_end| {
+            let after_scheme = &url[scheme_end + 2..];
+            after_scheme
+                .find('/')
+                .map(|slash| &url[scheme_end + 2 + slash..])
+        })
+        .unwrap_or(url)
 }

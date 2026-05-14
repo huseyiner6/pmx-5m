@@ -155,9 +155,14 @@ impl SqliteConnection {
         self.execute_batch(migration_0002_sql())
     }
 
+    pub fn apply_migration_0003(&self) -> Result<(), SqliteError> {
+        self.execute_batch(migration_0003_sql())
+    }
+
     pub fn apply_all_migrations(&self) -> Result<(), SqliteError> {
         self.apply_migration_0001()?;
-        self.apply_migration_0002()
+        self.apply_migration_0002()?;
+        self.apply_migration_0003()
     }
 
     pub fn enable_wal(&self) -> Result<(), SqliteError> {
@@ -284,6 +289,10 @@ pub fn migration_0001_sql() -> &'static str {
 
 pub fn migration_0002_sql() -> &'static str {
     include_str!("../../migrations/0002_security.sql")
+}
+
+pub fn migration_0003_sql() -> &'static str {
+    include_str!("../../migrations/0003_market_discovery.sql")
 }
 
 fn is_safe_identifier(value: &str) -> bool {

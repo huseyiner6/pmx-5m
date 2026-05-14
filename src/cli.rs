@@ -1,4 +1,5 @@
 use crate::config::{Config, ConfigError};
+use crate::execution::rate_limited_client::{CurlTransport, RateLimitedClient};
 use crate::risk::kill_switch::{
     first_run_block, write_stop_trading_with_audit, KillSwitchError, RunBlock, StopTradingFile,
 };
@@ -8,7 +9,10 @@ use crate::time::clock_skew_guard::{
 };
 use crate::time::monotonic_clock::{MonotonicClock, SystemMonotonicClock};
 use crate::time::ntp_monitor::NtpMonitor;
+use crate::venue::market_discovery::discover_candidates;
+use crate::venue::market_rules::{MarketRules, MarketVerdict};
 use crate::venue::polymarket_client::{PolymarketClientError, PolymarketReadonlyClient};
+use crate::venue::raw_endpoint::RawEndpointClient;
 use crate::venue::server_time::unix_time_ms;
 use crate::wallet::key_manager::{KeyManager, KeyManagerError};
 use crate::wallet::signer_health::SignerHealthReport;
@@ -405,12 +409,64 @@ where
 }
 
 fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {
-    if option_value(args, "--windows").is_none() {
-        return Err(CliError::Usage(
-            "shadow requires --windows before its scheduled implementation".to_string(),
-        ));
+    let windows_str = option_value(args, "--windows")
+        .ok_or_else(|| CliError::Usage("shadow requires --windows N".to_string()))?;
+    let windows: u32 = windows_str.parse().map_err(|_| {
+        CliError::Usage(format!(
+            "shadow --windows must be a positive integer, got: {windows_str}"
+        ))
+    })?;
+
+    if has_flag(args, "--discover-only") {
+        return shadow_discover_only(windows, output);
     }
-    future_stub("shadow", 5, output)
+
+    future_stub("shadow", 17, output)
+}
+
+fn shadow_discover_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, CliError> {
+    if std::env::var("PMX5M_LIVE_READONLY").ok().as_deref() != Some("1") {
+        writeln!(
+            output,
+            "{{\"status\":\"warn\",\"command\":\"shadow\",\"discover_only\":true,\
+             \"windows_requested\":{windows},\"reason\":\"LIVE_READONLY_DISABLED\",\
+             \"candidates\":0}}"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+    let rules = MarketRules {
+        slug_prefix: config.market.target_slug_prefix.clone(),
+        min_time_remaining_s: config.market.min_time_remaining_s,
+        max_time_remaining_s: config.market.max_time_remaining_s,
+    };
+
+    let clock = SystemMonotonicClock::start();
+    let now_ms = unix_time_ms().map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let raw_client = RawEndpointClient::new(
+        config.venue.clob_base_url.clone(),
+        RateLimitedClient::new(CurlTransport, 2),
+    );
+
+    let results = discover_candidates(&raw_client, &rules, &clock, now_ms, windows)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let valid_count = results
+        .iter()
+        .filter(|r| matches!(r.verdict, MarketVerdict::ValidTradableCandidate { .. }))
+        .count();
+    let rejected_count = results.len() - valid_count;
+
+    writeln!(
+        output,
+        "{{\"status\":\"ok\",\"command\":\"shadow\",\"discover_only\":true,\
+         \"windows_requested\":{windows},\"candidates_fetched\":{},\
+         \"valid\":{valid_count},\"rejected\":{rejected_count}}}",
+        results.len()
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {

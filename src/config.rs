@@ -13,9 +13,18 @@ pub struct Config {
     pub mode: ModeConfig,
     pub venue: VenueConfig,
     pub wallet: WalletConfig,
+    pub market: MarketConfig,
     pub time: TimeConfig,
     pub database: DatabaseConfig,
     present_sections: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketConfig {
+    pub target_slug_prefix: String,
+    pub min_time_remaining_s: u64,
+    pub max_time_remaining_s: u64,
+    pub require_market_rules: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +185,13 @@ impl Config {
             use_staging: parsed.required_bool("venue", "use_staging")?,
         };
 
+        let market = MarketConfig {
+            target_slug_prefix: parsed.required_string("market", "target_slug_prefix")?,
+            min_time_remaining_s: parsed.required_u64("market", "min_time_remaining_s")?,
+            max_time_remaining_s: parsed.required_u64("market", "max_time_remaining_s")?,
+            require_market_rules: parsed.required_bool("market", "require_market_rules")?,
+        };
+
         let wallet = WalletConfig {
             key_mode: parsed.required_string("wallet", "key_mode")?,
             wallet_mode: parsed.required_string("wallet", "wallet_mode")?,
@@ -202,6 +218,7 @@ impl Config {
             mode,
             venue,
             wallet,
+            market,
             time,
             database,
             present_sections: parsed.section_names(),

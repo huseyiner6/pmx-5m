@@ -298,6 +298,48 @@ pub fn record_raw_payload_index(
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarketWindowRecord {
+    pub run_id: String,
+    pub window_key: String,
+    pub condition_id: String,
+    pub market_slug: String,
+    pub up_token_id: Option<String>,
+    pub down_token_id: Option<String>,
+    pub end_time_ms: Option<i64>,
+    pub time_remaining_s: Option<i64>,
+    pub rules_hash: String,
+    pub verdict: String,
+    pub reject_reason: Option<String>,
+    pub raw_payload_hash: String,
+}
+
+pub fn record_market_window(
+    connection: &SqliteConnection,
+    record: &MarketWindowRecord,
+) -> Result<(), RepositoryError> {
+    let sql = format!(
+        "INSERT INTO market_windows \
+         (run_id, window_key, condition_id, market_slug, up_token_id, down_token_id, \
+         end_time_ms, time_remaining_s, rules_hash, verdict, reject_reason, raw_payload_hash) \
+         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_quote(&record.window_key),
+        sql_quote(&record.condition_id),
+        sql_quote(&record.market_slug),
+        sql_optional_text(record.up_token_id.as_deref()),
+        sql_optional_text(record.down_token_id.as_deref()),
+        sql_optional_i64(record.end_time_ms),
+        sql_optional_i64(record.time_remaining_s),
+        sql_quote(&record.rules_hash),
+        sql_quote(&record.verdict),
+        sql_optional_text(record.reject_reason.as_deref()),
+        sql_quote(&record.raw_payload_hash)
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
 fn ensure_secret_safe(field: &str, value: &str) -> Result<(), RepositoryError> {
     if contains_private_key_pattern(value) {
         Err(RepositoryError::UnsafeReportValue(format!(
