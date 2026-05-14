@@ -131,6 +131,7 @@ pub fn ensure_registered_path(path: &str) -> Result<(), RawEndpointError> {
     let base_path = path.split('?').next().unwrap_or(path);
     match base_path {
         "/time" | "/markets" => Ok(()),
+        p if p.starts_with("/clob-markets/") || p.starts_with("/markets/") => Ok(()),
         _ => Err(RawEndpointError::UnregisteredEndpoint {
             path: path.to_string(),
         }),

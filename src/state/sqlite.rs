@@ -159,10 +159,21 @@ impl SqliteConnection {
         self.execute_batch(migration_0003_sql())
     }
 
+    pub fn apply_migration_0004(&self) -> Result<(), SqliteError> {
+        let count = self.query_single_i64(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = '0004_fee_snapshots';",
+        )?;
+        if count > 0 {
+            return Ok(());
+        }
+        self.execute_batch(migration_0004_sql())
+    }
+
     pub fn apply_all_migrations(&self) -> Result<(), SqliteError> {
         self.apply_migration_0001()?;
         self.apply_migration_0002()?;
-        self.apply_migration_0003()
+        self.apply_migration_0003()?;
+        self.apply_migration_0004()
     }
 
     pub fn enable_wal(&self) -> Result<(), SqliteError> {
@@ -293,6 +304,10 @@ pub fn migration_0002_sql() -> &'static str {
 
 pub fn migration_0003_sql() -> &'static str {
     include_str!("../../migrations/0003_market_discovery.sql")
+}
+
+pub fn migration_0004_sql() -> &'static str {
+    include_str!("../../migrations/0004_fee_snapshots.sql")
 }
 
 fn is_safe_identifier(value: &str) -> bool {

@@ -340,6 +340,114 @@ pub fn record_market_window(
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+pub struct FeeSnapshotRecord {
+    pub run_id: String,
+    pub condition_id: String,
+    pub window_key: String,
+    pub fd_r: Option<String>,
+    pub fd_e: Option<i64>,
+    pub fd_to: Option<String>,
+    pub tbf: i64,
+    pub mbf: i64,
+    pub fees_enabled: String,
+    pub fees_enabled_source: String,
+    pub fee_verdict: String,
+    pub fee_rate_live: Option<String>,
+    pub builder_fee_bps: i64,
+    pub builder_code_enabled: bool,
+    pub mos: Option<i64>,
+    pub mts: Option<String>,
+    pub source_payload_hash: String,
+    pub observed_at: i64,
+    pub doc_live_mismatch: bool,
+    pub mismatch_detail: Option<String>,
+}
+
+pub fn record_fee_snapshot(
+    connection: &SqliteConnection,
+    record: &FeeSnapshotRecord,
+) -> Result<(), RepositoryError> {
+    let builder_enabled = if record.builder_code_enabled { 1 } else { 0 };
+    let doc_mismatch = if record.doc_live_mismatch { 1 } else { 0 };
+    let sql = format!(
+        "INSERT INTO fee_snapshots \
+         (run_id, condition_id, window_key, fd_r, fd_e, fd_to, tbf, mbf, \
+         fees_enabled, fees_enabled_source, fee_verdict, fee_rate_live, \
+         builder_fee_bps, builder_code_enabled, mos, mts, \
+         source_payload_hash, observed_at, doc_live_mismatch, mismatch_detail) \
+         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_quote(&record.condition_id),
+        sql_quote(&record.window_key),
+        sql_optional_text(record.fd_r.as_deref()),
+        sql_optional_i64(record.fd_e),
+        sql_optional_text(record.fd_to.as_deref()),
+        record.tbf,
+        record.mbf,
+        sql_quote(&record.fees_enabled),
+        sql_quote(&record.fees_enabled_source),
+        sql_quote(&record.fee_verdict),
+        sql_optional_text(record.fee_rate_live.as_deref()),
+        record.builder_fee_bps,
+        builder_enabled,
+        sql_optional_i64(record.mos),
+        sql_optional_text(record.mts.as_deref()),
+        sql_quote(&record.source_payload_hash),
+        record.observed_at,
+        doc_mismatch,
+        sql_optional_text(record.mismatch_detail.as_deref())
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+pub struct MarketWindowFeeUpdate<'a> {
+    pub run_id: &'a str,
+    pub window_key: &'a str,
+    pub fee_rate_live: Option<&'a str>,
+    pub mos: Option<i64>,
+    pub mts: Option<&'a str>,
+    pub up_token_id_clob: Option<&'a str>,
+    pub down_token_id_clob: Option<&'a str>,
+    pub fee_verdict: &'a str,
+    pub doc_live_mismatch: bool,
+}
+
+pub fn update_market_window_fee_fields(
+    connection: &SqliteConnection,
+    update: &MarketWindowFeeUpdate<'_>,
+) -> Result<(), RepositoryError> {
+    let doc_mismatch_i = if update.doc_live_mismatch { 1 } else { 0 };
+    let sql = format!(
+        "UPDATE market_windows SET fee_rate_live = {}, mos = {}, mts = {}, \
+         up_token_id_clob = {}, down_token_id_clob = {}, fee_verdict = {}, \
+         doc_live_mismatch = {} WHERE run_id = {} AND window_key = {};",
+        sql_optional_text(update.fee_rate_live),
+        sql_optional_i64(update.mos),
+        sql_optional_text(update.mts),
+        sql_optional_text(update.up_token_id_clob),
+        sql_optional_text(update.down_token_id_clob),
+        sql_quote(update.fee_verdict),
+        doc_mismatch_i,
+        sql_quote(update.run_id),
+        sql_quote(update.window_key),
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+pub fn fee_snapshot_exists_for_window(
+    connection: &SqliteConnection,
+    window_key: &str,
+) -> Result<bool, RepositoryError> {
+    let sql = format!(
+        "SELECT COUNT(*) FROM fee_snapshots WHERE window_key = {};",
+        sql_quote(window_key)
+    );
+    Ok(connection.query_single_i64(&sql)? > 0)
+}
+
 fn ensure_secret_safe(field: &str, value: &str) -> Result<(), RepositoryError> {
     if contains_private_key_pattern(value) {
         Err(RepositoryError::UnsafeReportValue(format!(

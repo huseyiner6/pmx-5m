@@ -4,15 +4,20 @@ use crate::risk::kill_switch::{
     first_run_block, write_stop_trading_with_audit, KillSwitchError, RunBlock, StopTradingFile,
 };
 use crate::state::repositories::{
-    record_market_window, record_raw_payload_index, MarketWindowRecord, RawPayloadIndexRecord,
+    record_fee_snapshot, record_market_window, record_raw_payload_index,
+    update_market_window_fee_fields, FeeSnapshotRecord, MarketWindowFeeUpdate, MarketWindowRecord,
+    RawPayloadIndexRecord,
 };
 use crate::state::sqlite::initialize_database;
+use crate::strategy::fee_model::validate_tick_size;
 use crate::time::clock_skew_guard::{
     aggregate_time_report, evaluate_http_date_offset, evaluate_ntp, evaluate_server_offset,
     ClockSkewThresholds, TimeCheckStatus,
 };
 use crate::time::monotonic_clock::{MonotonicClock, SystemMonotonicClock};
 use crate::time::ntp_monitor::NtpMonitor;
+use crate::venue::clob_market_info::fetch_clob_market_info;
+use crate::venue::fee_schema::fee_schema_from_live;
 use crate::venue::market_discovery::discover_candidates;
 use crate::venue::market_rules::{compute_window_key, MarketRules, MarketVerdict};
 use crate::venue::polymarket_client::{PolymarketClientError, PolymarketReadonlyClient};
@@ -427,6 +432,10 @@ fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
         return shadow_discover_only(windows, output);
     }
 
+    if has_flag(args, "--market-info-only") {
+        return shadow_market_info_only(windows, output);
+    }
+
     future_stub("shadow", 17, output)
 }
 
@@ -662,6 +671,289 @@ fn shadow_discover_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCo
          \"raw_payload_index_rows\":{pi_count},\"market_windows_rows\":{mw_count},\
          \"reject_distribution\":{{{}}}}}",
         dist_pairs.join(",")
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shadow_market_info_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, CliError> {
+    if !live_readonly_enabled() {
+        writeln!(
+            output,
+            "{{\"status\":\"warn\",\"command\":\"shadow\",\"market_info_only\":true,\
+             \"windows_requested\":{windows},\"reason\":\"LIVE_READONLY_DISABLED\",\
+             \"market_info_fetched\":0}}"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+    let rules = MarketRules {
+        slug_prefix: config.market.target_slug_prefix.clone(),
+        min_time_remaining_s: config.market.min_time_remaining_s,
+        max_time_remaining_s: config.market.max_time_remaining_s,
+    };
+    let rules_hash_hex = format!("{:016x}", rules.rules_hash());
+
+    let connection = initialize_database(&config.database.path, config.database.wal)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let clock = SystemMonotonicClock::start();
+    let now_ms = unix_time_ms().map_err(|e| CliError::Usage(e.to_string()))?;
+    let run_id = format!("shadow-market-info-{now_ms}");
+    let version = env!("CARGO_PKG_VERSION");
+
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO runs \
+             (run_id, profile, mode, started_at, git_commit, config_hash, binary_version) \
+             VALUES ('{run_id}', 'shadow-readonly', 'market_info_only', \
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'unknown', \
+             'pmx5m-v{version}', '{version}');"
+        ))
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let raw_dir = Path::new("artifacts/sprint_6/raw_payloads");
+    let norm_dir = Path::new("artifacts/sprint_6/normalized");
+    let dump_dir = Path::new("artifacts/sprint_6/sqlite_dump");
+    fs::create_dir_all(raw_dir)?;
+    fs::create_dir_all(norm_dir)?;
+    fs::create_dir_all(dump_dir)?;
+
+    let raw_client = RawEndpointClient::new(
+        config.venue.clob_base_url.clone(),
+        RateLimitedClient::new(CurlTransport, 2),
+    );
+
+    let discovery_results = match discover_candidates(&raw_client, &rules, &clock, now_ms, 1000) {
+        Ok(r) => r,
+        Err(e) => {
+            let evidence = format!(
+                "# Sprint 6 BLOCKED\n\n\
+                 `pmx5m shadow --market-info-only --windows {windows}` \
+                 failed at live CLOB markets endpoint.\n\n\
+                 ## Error\n\n```\n{e}\n```\n\n\
+                 ## Action\n\nVerify network access to the Polymarket CLOB API and retry.\n"
+            );
+            let _ = fs::write("BLOCKED_WITH_EVIDENCE.md", evidence);
+            let _ = fs::write(
+                "SPRINT_CURSOR.md",
+                "current_sprint: 6\nlast_closed_sprint: 5\n\
+                 last_closed_commit: d66d161\n\
+                 sprint_status: BLOCKED\nnext_required_sprint: 6\n\
+                 blocked_reason: LIVE_ENDPOINT_FAILED\n\
+                 blocked_evidence_file: BLOCKED_WITH_EVIDENCE.md\n",
+            );
+            writeln!(
+                output,
+                "{{\"status\":\"blocked\",\"command\":\"shadow\",\"market_info_only\":true,\
+                 \"windows_requested\":{windows},\"reason\":\"LIVE_ENDPOINT_FAILED\",\
+                 \"error\":\"{}\",\"evidence\":\"BLOCKED_WITH_EVIDENCE.md\"}}",
+                json_escape(&e.to_string())
+            )?;
+            return Ok(ExitCode::from(1));
+        }
+    };
+
+    let mut market_info_count = 0usize;
+    let mut fee_snapshot_count = 0usize;
+    let mut norm_entries: Vec<String> = Vec::new();
+    let mut doc_mismatch_count = 0usize;
+
+    let markets_to_fetch: Vec<_> = discovery_results
+        .iter()
+        .filter(|d| !d.raw_market.condition_id.is_empty())
+        .take(windows as usize)
+        .collect();
+
+    for disc in &markets_to_fetch {
+        let raw = &disc.raw_market;
+        let condition_id = &raw.condition_id;
+
+        let clob_info = match fetch_clob_market_info(&raw_client, condition_id, &clock) {
+            Ok(info) => info,
+            Err(e) => {
+                norm_entries.push(format!(
+                    "{{\"condition_id\":\"{}\",\"status\":\"clob_fetch_failed\",\"error\":\"{}\"}}",
+                    json_escape(condition_id),
+                    json_escape(&e.to_string())
+                ));
+                continue;
+            }
+        };
+
+        let slug_safe: String = raw
+            .market_slug
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let clob_fname = format!("clob_{market_info_count:02}_{slug_safe}.json");
+        let clob_path = raw_dir.join(&clob_fname);
+        let _ = fs::write(&clob_path, &clob_info.raw_json);
+
+        let fee_schema = fee_schema_from_live(&raw.raw_json, &clob_info.raw_json);
+        let verdict = fee_schema.evaluate();
+        let verdict_str = verdict.as_str();
+        let fee_rate_live = verdict.fee_rate_live().map(str::to_string);
+
+        if clob_info.doc_live_mismatch {
+            doc_mismatch_count += 1;
+        }
+
+        let discovery_hash = raw.payload_hash();
+        let wk = compute_window_key(
+            condition_id,
+            rules.rules_hash(),
+            raw.end_time_ms.unwrap_or(0),
+        );
+
+        let _ = record_raw_payload_index(
+            &connection,
+            &RawPayloadIndexRecord {
+                run_id: run_id.clone(),
+                source: "venue".to_string(),
+                endpoint_or_stream: format!(
+                    "/clob-markets/{}",
+                    &condition_id[..condition_id.len().min(10)]
+                ),
+                condition_id: Some(condition_id.clone()),
+                token_id: None,
+                payload_hash: clob_info.payload_hash.clone(),
+                file_path: clob_path.display().to_string(),
+            },
+        );
+
+        let disc_verdict_str = disc.verdict.verdict_str().to_string();
+        let disc_reject = disc.verdict.reject_reason_str().map(str::to_string);
+
+        let (up_tok, down_tok, end_ms_opt, rem_s_opt) = match &disc.verdict {
+            MarketVerdict::ValidTradableCandidate {
+                up_token_id,
+                down_token_id,
+                end_time_ms,
+                time_remaining_s,
+                ..
+            } => (
+                Some(up_token_id.clone()),
+                Some(down_token_id.clone()),
+                Some(*end_time_ms),
+                Some(*time_remaining_s),
+            ),
+            MarketVerdict::Rejected { .. } => (None, None, raw.end_time_ms, None),
+        };
+
+        let _ = record_market_window(
+            &connection,
+            &MarketWindowRecord {
+                run_id: run_id.clone(),
+                window_key: wk.clone(),
+                condition_id: condition_id.clone(),
+                market_slug: raw.market_slug.clone(),
+                up_token_id: up_tok,
+                down_token_id: down_tok,
+                end_time_ms: end_ms_opt,
+                time_remaining_s: rem_s_opt,
+                rules_hash: rules_hash_hex.clone(),
+                verdict: disc_verdict_str.clone(),
+                reject_reason: disc_reject.clone(),
+                raw_payload_hash: discovery_hash.clone(),
+            },
+        );
+
+        let tick_check = validate_tick_size("0.50", &clob_info.mts).is_ok();
+        let _ = record_fee_snapshot(
+            &connection,
+            &FeeSnapshotRecord {
+                run_id: run_id.clone(),
+                condition_id: condition_id.clone(),
+                window_key: wk.clone(),
+                fd_r: fee_schema.fd_r.clone(),
+                fd_e: fee_schema.fd_e,
+                fd_to: fee_schema.fd_to.clone(),
+                tbf: fee_schema.tbf,
+                mbf: fee_schema.mbf,
+                fees_enabled: fee_schema.fees_enabled.as_str().to_string(),
+                fees_enabled_source: fee_schema.fees_enabled_source.as_str().to_string(),
+                fee_verdict: verdict_str.to_string(),
+                fee_rate_live: fee_rate_live.clone(),
+                builder_fee_bps: fee_schema.builder_fee_bps,
+                builder_code_enabled: fee_schema.builder_code_enabled,
+                mos: Some(clob_info.mos),
+                mts: Some(clob_info.mts.clone()),
+                source_payload_hash: clob_info.payload_hash.clone(),
+                observed_at: now_ms,
+                doc_live_mismatch: clob_info.doc_live_mismatch,
+                mismatch_detail: clob_info.mismatch_detail.clone(),
+            },
+        );
+        fee_snapshot_count += 1;
+
+        let _ = update_market_window_fee_fields(
+            &connection,
+            &MarketWindowFeeUpdate {
+                run_id: &run_id,
+                window_key: &wk,
+                fee_rate_live: fee_rate_live.as_deref(),
+                mos: Some(clob_info.mos),
+                mts: Some(&clob_info.mts),
+                up_token_id_clob: clob_info.up_token_id.as_deref(),
+                down_token_id_clob: clob_info.down_token_id.as_deref(),
+                fee_verdict: verdict_str,
+                doc_live_mismatch: clob_info.doc_live_mismatch,
+            },
+        );
+
+        norm_entries.push(format!(
+            "{{\"condition_id\":\"{}\",\"market_slug\":\"{}\",\
+             \"fee_verdict\":\"{verdict_str}\",\"mos\":{},\"mts\":\"{}\",\
+             \"doc_live_mismatch\":{},\"tick_check_050\":{}}}",
+            json_escape(condition_id),
+            json_escape(&raw.market_slug),
+            clob_info.mos,
+            json_escape(&clob_info.mts),
+            clob_info.doc_live_mismatch,
+            tick_check
+        ));
+
+        market_info_count += 1;
+    }
+
+    let norm_content = format!(
+        "{{\"run_id\":\"{run_id}\",\"now_ms\":{now_ms},\
+         \"market_info_fetched\":{market_info_count},\"fee_snapshots\":{fee_snapshot_count},\
+         \"doc_live_mismatch_count\":{doc_mismatch_count},\
+         \"markets\":[{}]}}",
+        norm_entries.join(",")
+    );
+    let _ = fs::write(norm_dir.join(format!("{run_id}.json")), &norm_content);
+
+    let fs_q = format!("SELECT COUNT(*) FROM fee_snapshots WHERE run_id = '{run_id}';");
+    let mw_q = format!("SELECT COUNT(*) FROM market_windows WHERE run_id = '{run_id}';");
+    let pi_q = format!("SELECT COUNT(*) FROM raw_payload_index WHERE run_id = '{run_id}';");
+    let fs_count = connection.query_single_i64(&fs_q).unwrap_or(0);
+    let mw_count = connection.query_single_i64(&mw_q).unwrap_or(0);
+    let pi_count = connection.query_single_i64(&pi_q).unwrap_or(0);
+
+    let _ = fs::write(
+        dump_dir.join(format!("{run_id}.json")),
+        format!(
+            "{{\"run_id\":\"{run_id}\",\
+             \"fee_snapshots\":{fs_count},\"market_windows\":{mw_count},\
+             \"raw_payload_index\":{pi_count}}}"
+        ),
+    );
+
+    writeln!(
+        output,
+        "{{\"status\":\"ok\",\"command\":\"shadow\",\"market_info_only\":true,\
+         \"windows_requested\":{windows},\"market_info_fetched\":{market_info_count},\
+         \"fee_snapshots\":{fs_count},\"market_windows_rows\":{mw_count},\
+         \"doc_live_mismatch_count\":{doc_mismatch_count}}}",
     )?;
     Ok(ExitCode::SUCCESS)
 }

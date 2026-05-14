@@ -3,6 +3,7 @@ pub mod config;
 pub mod execution;
 pub mod risk;
 pub mod state;
+pub mod strategy;
 pub mod time;
 pub mod venue;
 pub mod wallet;
