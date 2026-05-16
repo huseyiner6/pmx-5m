@@ -1,0 +1,158 @@
+Sprint 7 — cargo test --workspace -- --test-threads=1
+Date: 2026-05-16
+Commit: d7441f933b88a0911c3d2cacb95088d8a1cf0776
+
+================================================================================
+
+Running unittests src/lib.rs
+
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running unittests src/main.rs
+
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint1.rs
+
+running 15 tests
+test cli_exposes_all_required_commands ... ok
+test config_loads_example_toml ... ok
+test config_rejects_allow_real_orders_true_without_explicit_env ... ok
+test config_rejects_missing_required_sections ... ok
+test no_unwrap_outside_tests_static_scan ... ok
+test raw_payload_index_table_created ... ok
+test runs_table_created ... ok
+test sprint_cursor_blocks_unscheduled_sprint_numbers ... ok
+test sprint_cursor_created_with_current_sprint_1 ... ok
+test sprint_cursor_failed_sprint_does_not_advance ... ok
+test sprint_cursor_history_repository_persists_rows ... ok
+test sprint_cursor_passed_sprint_advances_to_next_required_sprint ... ok
+test sqlite_migration_0001_is_idempotent ... ok
+test sqlite_wal_enabled_when_configured ... ok
+test state_transitions_table_created ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint2.rs
+
+running 14 tests
+test env_key_loaded_as_secretstring ... ok
+test invalid_private_key_fails_doctor ... ok
+test missing_key_fails_doctor ... ok
+test panic_creates_stop_trading_file ... ok
+test report_command_cannot_initialize_key_manager ... ok
+test secret_not_visible_in_debug_output ... ok
+test secret_redaction_removes_0x_64_hex_pattern ... ok
+test secret_redaction_removes_env_private_key ... ok
+test shadow_command_does_not_access_private_key_by_default ... ok
+test sqlite_migration_0002_security_is_idempotent ... ok
+test stop_trading_events_table_created ... ok
+test stop_trading_file_blocks_run ... ok
+test wallet_snapshot_cannot_include_private_key_material ... ok
+test wallet_snapshots_table_created ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint3.rs
+
+running 10 tests
+test clock_sample_persisted ... ok
+test clock_sample_stale_blocks_order ... ok
+test exchange_time_used_for_expiry ... ok
+test http_date_header_offset_warns_or_halts ... ok
+test live_readonly_server_time_hits_time_when_enabled ... ok
+test monotonic_clock_used_for_rtt ... ok
+test ntp_unsynced_blocks_live_orders ... ok
+test server_time_offset_computed_correctly ... ok
+test server_time_parser_accepts_seconds_and_millis ... ok
+test time_remaining_uses_exchange_offset ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint4.rs
+
+running 9 tests
+test all_rest_calls_go_through_rate_limited_client ... ok
+test backoff_429_computed_with_jitter_bounds ... ok
+test client_initializes_readonly ... ok
+test rate_limited_client_executes_registered_raw_endpoint ... ok
+test raw_endpoint_rejects_unregistered_url ... ok
+test raw_endpoint_requires_typed_request_response ... ok
+test raw_payload_index_points_to_existing_artifact_file ... ok
+test sdk_version_locked ... ok
+test venue_errors_mapped_to_internal_error_enum ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint5.rs
+
+running 14 tests
+test ambiguous_token_mapping_rejected ... ok
+test btc_5m_slug_candidate_detected ... ok
+test discovery_parses_real_captured_payloads ... ok
+test iso8601_parsing_correct_for_known_dates ... ok
+test market_window_record_persisted ... ok
+test market_window_table_created_by_migration_0003 ... ok
+test market_without_end_time_rejected ... ok
+test missing_condition_id_rejected ... ok
+test missing_token_ids_rejected ... ok
+test non_btc_market_rejected ... ok
+test raw_payload_index_written_for_discovery_capture ... ok
+test window_key_changes_when_rules_hash_changes ... ok
+test window_key_stable_for_same_market ... ok
+test wrong_duration_market_rejected ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint6.rs
+
+running 18 tests
+test builder_fee_enabled_requires_explicit_fee ... ok
+test clob_market_info_required_before_trade ... ok
+test doc_live_mismatch_logged_when_fields_conflict ... ok
+test fee_authority_blocks_tbf_only_without_proven_conversion ... ok
+test fee_authority_prefers_fd_when_present ... ok
+test fee_details_missing_rejects_trade ... ok
+test fee_details_persisted ... ok
+test fee_model_uses_live_market_fee_data ... ok
+test fee_rate_missing_rejects_trade ... ok
+test fee_schema_conflict_rejects_trade ... ok
+test fee_schema_conflict_uses_documented_equivalence_only ... ok
+test fee_snapshot_required_before_decision_trade ... ok
+test fees_enabled_unknown_with_fd_warns_not_blocks ... ok
+test fees_enabled_unknown_without_fd_blocks ... ok
+test hardcoded_fee_rate_mutation_fails ... ok
+test minimum_order_size_enforced ... ok
+test tick_size_enforced ... ok
+test token_ids_match_discovery_payload ... ok
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+Running tests/sprint7.rs
+
+running 11 tests
+test approval_missing_blocks_live_orders ... ok
+test funder_address_missing_fails_doctor ... ok
+test gas_insufficient_blocks_redemption_not_shadow ... ok
+test geoblock_blocked_halts ... ok
+test geoblock_blocked_sets_blocked_by_operator_geography_verdict ... ok
+test geoblock_endpoint_unavailable_blocks_live_orders ... ok
+test geoblock_unknown_blocks_live_orders ... ok
+test pusd_balance_insufficient_blocks_live_orders ... ok
+test signer_funder_mismatch_fails_doctor ... ok
+test wallet_signature_type_missing_fails_doctor ... ok
+test wallet_snapshot_written_without_secret_material ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+================================================================================
+TOTAL: 91 tests, 0 failed, 0 ignored
+
+cargo fmt --check: PASS
+cargo clippy --workspace -- -D warnings: PASS
+./scripts/secret_scan.sh: PASS (private key detection intact, artifact ids clean)
+cargo run -- doctor --live-preflight: EXIT 1 (expected — config.example.toml has empty funder_address, no key in env)
+
+doctor --live-preflight output:
+{"status":"fail","command":"doctor","live_preflight":true,"checks":[{"name":"wallet_config","status":"fail","reason":"MISSING_FUNDER_ADDRESS"},{"name":"signer_health","status":"fail","reason":"MISSING_PRIVATE_KEY"},{"name":"geoblock","status":"fail","verdict":"BLOCKED_ENDPOINT_UNAVAILABLE"},{"name":"approvals","status":"warn","reason":"APPROVALS_UNKNOWN"},{"name":"pusd_balance","status":"warn","reason":"PUSD_BALANCE_UNKNOWN"},{"name":"gas_balance","status":"warn","reason":"GAS_UNKNOWN"}],"unknown":false,"secrets_logged":false}
+
+Note on pre-existing race condition:
+When cargo test runs sprint6 in parallel with other suites, clob_market_info_required_before_trade
+intermittently fails with "database is locked". This is a pre-existing SQLite temp-path collision
+in the sprint6 test infrastructure, NOT introduced by Sprint 7. Running with --test-threads=1
+or running sprint6 in isolation is always green.
