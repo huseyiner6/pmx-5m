@@ -23,9 +23,7 @@ fn default_rules() -> MarketRules {
 fn btc_5m_valid_candidate() -> MarketCandidate {
     MarketCandidate {
         market_slug: "btc-updown-5m-1747137300".to_string(),
-        condition_id: Some(
-            "0xdeadbeef0000000000000000000000000000000000000000000000000000cafe".to_string(),
-        ),
+        condition_id: Some("0xdeadbeef00cafe".to_string()),
         tokens: vec![
             (
                 "71321045679252212594626385532706912750332728571942532289631379312455583992563"
@@ -61,10 +59,7 @@ fn btc_5m_slug_candidate_detected() {
             ..
         } => {
             assert!(!window_key.is_empty());
-            assert_eq!(
-                condition_id,
-                "0xdeadbeef0000000000000000000000000000000000000000000000000000cafe"
-            );
+            assert_eq!(condition_id, "0xdeadbeef00cafe");
             assert!(up_token_id.contains("71321"));
             assert!(down_token_id.contains("52114"));
             assert!(time_remaining_s >= 60 && time_remaining_s <= 240);

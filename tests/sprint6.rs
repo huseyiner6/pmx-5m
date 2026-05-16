@@ -347,7 +347,7 @@ fn minimum_order_size_enforced() {
     );
     let info = parse_clob_market_info_body(
         include_str!("../artifacts/sprint_6/raw_payloads/clob_info_fixture_btc5m.json"),
-        "0xdeadbeef0000000000000000000000000000000000000000000000000000cafe",
+        "0xdeadbeef00cafe",
     )
     .expect("fixture must parse");
     assert_eq!(info.mos, 5, "btc5m fixture mos must be 5");
@@ -379,7 +379,7 @@ fn tick_size_enforced() {
     );
     let info = parse_clob_market_info_body(
         include_str!("../artifacts/sprint_6/raw_payloads/clob_info_fixture_btc5m.json"),
-        "0xdeadbeef0000000000000000000000000000000000000000000000000000cafe",
+        "0xdeadbeef00cafe",
     )
     .expect("fixture must parse");
     assert_eq!(info.mts, "0.01", "btc5m fixture mts must be 0.01");
@@ -403,8 +403,8 @@ fn fee_details_persisted() {
 
     let record = minimal_fee_snapshot(
         run_id,
-        "0xdeadbeef0000000000000000000000000000000000000000000000000000cafe",
-        "0xdeadbeef0000000000000000000000000000000000000000000000000000cafe:0000000000000001:1747137300000",
+        "0xdeadbeef00cafe",
+        "0xdeadbeef00cafe:0000000000000001:1747137300000",
     );
     record_fee_snapshot(&db, &record).expect("record_fee_snapshot must succeed");
 
