@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub const REAL_ORDER_CONFIRM_ENV: &str = "PMX5M_ALLOW_REAL_ORDERS_EXPLICIT";
 pub const REAL_ORDER_CONFIRM_VALUE: &str = "YES_I_ACCEPT_LIVE_ORDER_RISK";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub mode: ModeConfig,
     pub venue: VenueConfig,
@@ -54,13 +54,27 @@ pub struct WalletConfig {
     pub redact_logs: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct DataConfig {
     pub primary_reference: String,
     pub volatility_feed: String,
     pub max_chainlink_age_ms: i64,
     pub max_cex_tick_age_ms: i64,
     pub max_basis_bps: i64,
+    /// Minimum sigma per sqrt(second) — applied as floor in sigma selection formula.
+    pub sigma_floor_per_sqrt_second: f64,
+}
+
+impl PartialEq for DataConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.primary_reference == other.primary_reference
+            && self.volatility_feed == other.volatility_feed
+            && self.max_chainlink_age_ms == other.max_chainlink_age_ms
+            && self.max_cex_tick_age_ms == other.max_cex_tick_age_ms
+            && self.max_basis_bps == other.max_basis_bps
+            && self.sigma_floor_per_sqrt_second.to_bits()
+                == other.sigma_floor_per_sqrt_second.to_bits()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,12 +225,24 @@ impl Config {
             redact_logs: parsed.required_bool("wallet", "redact_logs")?,
         };
 
+        let sigma_floor_str =
+            parsed.required_decimal_text("data", "sigma_floor_per_sqrt_second")?;
+        let sigma_floor_per_sqrt_second: f64 =
+            sigma_floor_str
+                .parse()
+                .map_err(|_| ConfigError::InvalidValue {
+                    section: "data",
+                    key: "sigma_floor_per_sqrt_second",
+                    expected: "decimal number",
+                })?;
+
         let data = DataConfig {
             primary_reference: parsed.required_string("data", "primary_reference")?,
             volatility_feed: parsed.required_string("data", "volatility_feed")?,
             max_chainlink_age_ms: parsed.required_u64("data", "max_chainlink_age_ms")? as i64,
             max_cex_tick_age_ms: parsed.required_u64("data", "max_cex_tick_age_ms")? as i64,
             max_basis_bps: parsed.required_i64("data", "max_basis_bps")?,
+            sigma_floor_per_sqrt_second,
         };
 
         let time = TimeConfig {

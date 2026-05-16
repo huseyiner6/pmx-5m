@@ -1,4 +1,7 @@
 use crate::config::{Config, ConfigError};
+use crate::data::cex_volatility::{
+    compute_volatility_estimate, offline_fixture_ticks, VolatilitySample,
+};
 use crate::execution::rate_limited_client::{CurlTransport, RateLimitedClient};
 use crate::risk::kill_switch::{
     first_run_block, write_stop_trading_with_audit, KillSwitchError, RunBlock, StopTradingFile,
@@ -10,6 +13,7 @@ use crate::state::repositories::{
 };
 use crate::state::sqlite::initialize_database;
 use crate::strategy::fee_model::validate_tick_size;
+use crate::strategy::threshold_model::{compute_p_up, stress_test_p_up, ThresholdModelInput};
 use crate::time::clock_skew_guard::{
     aggregate_time_report, evaluate_http_date_offset, evaluate_ntp, evaluate_server_offset,
     ClockSkewThresholds, TimeCheckStatus,
@@ -151,7 +155,7 @@ where
 pub fn help_text() -> String {
     let commands = REQUIRED_COMMANDS.join("\n  ");
     format!(
-        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m latency-probe --feeds\n  pmx5m shadow --windows N --data-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
+        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m latency-probe --feeds\n  pmx5m shadow --windows N --data-only\n  pmx5m shadow --windows N --model-dry-run\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
     )
 }
 
@@ -573,6 +577,10 @@ fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
 
     if has_flag(args, "--data-only") {
         return shadow_data_only(windows, output);
+    }
+
+    if has_flag(args, "--model-dry-run") {
+        return shadow_model_dry_run(windows, output);
     }
 
     future_stub("shadow", 17, output)
@@ -1124,6 +1132,85 @@ fn shadow_data_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, 
         config.data.max_chainlink_age_ms,
         config.data.max_cex_tick_age_ms
     )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shadow_model_dry_run<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, CliError> {
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+
+    // Use archived fixture ticks — live feed capture is not available in dry-run mode.
+    let raw_ticks = offline_fixture_ticks();
+    let samples: Vec<VolatilitySample> = raw_ticks.iter().map(VolatilitySample::from).collect();
+    let window_end_ms = samples.last().map(|s| s.timestamp_ms).unwrap_or_default();
+
+    let estimate = compute_volatility_estimate(
+        &samples,
+        window_end_ms,
+        config.data.sigma_floor_per_sqrt_second,
+    );
+
+    // Fixture reference: Chainlink BTC/USD at last fixture tick price, K = fixture midpoint.
+    let spot_price_usd = raw_ticks.last().map(|t| t.price_usd).unwrap_or(63_000.0);
+    let strike_price_usd = 63_000.0_f64;
+    let tau_seconds = 300.0_f64;
+    let threshold = 0.55_f64;
+
+    let model_input = ThresholdModelInput {
+        spot_price_usd,
+        strike_price_usd,
+        tau_seconds,
+        sigma_per_sqrt_second: estimate.sigma_used_per_sqrt_second,
+        sigma_floor_per_sqrt_second: config.data.sigma_floor_per_sqrt_second,
+        threshold,
+    };
+
+    match compute_p_up(&model_input) {
+        Ok(model_out) => {
+            let stress_passed = if model_out.stress_required {
+                stress_test_p_up(&model_input, 2.0).unwrap_or(false)
+            } else {
+                true
+            };
+            let skip_reason = if model_out.stress_required && !stress_passed {
+                "STRESS_TEST_FAILED"
+            } else {
+                "NONE"
+            };
+            writeln!(
+                output,
+                "{{\"status\":\"ok\",\"command\":\"shadow\",\"model_dry_run\":true,\
+                 \"windows_requested\":{windows},\
+                 \"fixture_source\":\"offline_archived_fixture\",\
+                 \"tick_count\":{},\
+                 \"sigma_used\":{:.8},\
+                 \"sigma_floor_applied\":{},\
+                 \"sigma_horizon\":{:.8},\
+                 \"z_score\":{:.6},\
+                 \"p_up_raw\":{:.6},\
+                 \"stress_required\":{},\
+                 \"stress_passed\":{},\
+                 \"skip_reason\":\"{skip_reason}\"}}",
+                raw_ticks.len(),
+                estimate.sigma_used_per_sqrt_second,
+                estimate.sigma_floor_applied,
+                model_out.sigma_horizon,
+                model_out.z_score,
+                model_out.p_up_raw,
+                model_out.stress_required,
+                stress_passed,
+            )?;
+        }
+        Err(e) => {
+            writeln!(
+                output,
+                "{{\"status\":\"skip\",\"command\":\"shadow\",\"model_dry_run\":true,\
+                 \"windows_requested\":{windows},\
+                 \"skip_reason\":\"{}\"}}",
+                e.as_str()
+            )?;
+        }
+    }
+
     Ok(ExitCode::SUCCESS)
 }
 
