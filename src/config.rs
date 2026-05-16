@@ -15,6 +15,8 @@ pub struct Config {
     pub wallet: WalletConfig,
     pub market: MarketConfig,
     pub data: DataConfig,
+    pub strategy: StrategyConfig,
+    pub sizing: SizingConfig,
     pub time: TimeConfig,
     pub database: DatabaseConfig,
     present_sections: BTreeSet<String>,
@@ -61,6 +63,7 @@ pub struct DataConfig {
     pub max_chainlink_age_ms: i64,
     pub max_cex_tick_age_ms: i64,
     pub max_basis_bps: i64,
+    pub basis_mid_confidence_multiplier: f64,
     /// Minimum sigma per sqrt(second) — applied as floor in sigma selection formula.
     pub sigma_floor_per_sqrt_second: f64,
 }
@@ -72,9 +75,36 @@ impl PartialEq for DataConfig {
             && self.max_chainlink_age_ms == other.max_chainlink_age_ms
             && self.max_cex_tick_age_ms == other.max_cex_tick_age_ms
             && self.max_basis_bps == other.max_basis_bps
+            && self.basis_mid_confidence_multiplier.to_bits()
+                == other.basis_mid_confidence_multiplier.to_bits()
             && self.sigma_floor_per_sqrt_second.to_bits()
                 == other.sigma_floor_per_sqrt_second.to_bits()
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrategyConfig {
+    pub min_edge_per_share: f64,
+    pub min_expected_order_ev_usd: f64,
+    pub target_edge_per_share: f64,
+    pub base_latency_buffer: f64,
+    pub model_error_buffer: f64,
+    pub settlement_ambiguity_buffer: f64,
+    pub default_ambiguous_50_50_probability: f64,
+    pub default_refund_probability: f64,
+    pub max_slippage: f64,
+    pub min_expected_fill_ratio: f64,
+    pub book_stability_min: f64,
+    pub max_conflict_spread: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizingConfig {
+    pub base_order_usd: f64,
+    pub max_order_usd: f64,
+    pub max_edge_multiplier: f64,
+    pub kelly_fraction_multiplier: f64,
+    pub dynamic_sizing_min_settled_fills: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,24 +255,66 @@ impl Config {
             redact_logs: parsed.required_bool("wallet", "redact_logs")?,
         };
 
-        let sigma_floor_str =
-            parsed.required_decimal_text("data", "sigma_floor_per_sqrt_second")?;
-        let sigma_floor_per_sqrt_second: f64 =
-            sigma_floor_str
-                .parse()
-                .map_err(|_| ConfigError::InvalidValue {
-                    section: "data",
-                    key: "sigma_floor_per_sqrt_second",
-                    expected: "decimal number",
-                })?;
-
         let data = DataConfig {
             primary_reference: parsed.required_string("data", "primary_reference")?,
             volatility_feed: parsed.required_string("data", "volatility_feed")?,
             max_chainlink_age_ms: parsed.required_u64("data", "max_chainlink_age_ms")? as i64,
             max_cex_tick_age_ms: parsed.required_u64("data", "max_cex_tick_age_ms")? as i64,
             max_basis_bps: parsed.required_i64("data", "max_basis_bps")?,
-            sigma_floor_per_sqrt_second,
+            basis_mid_confidence_multiplier: required_f64(
+                &parsed,
+                "data",
+                "basis_mid_confidence_multiplier",
+            )?,
+            sigma_floor_per_sqrt_second: required_f64(
+                &parsed,
+                "data",
+                "sigma_floor_per_sqrt_second",
+            )?,
+        };
+
+        let strategy = StrategyConfig {
+            min_edge_per_share: required_f64(&parsed, "strategy", "min_edge_per_share")?,
+            min_expected_order_ev_usd: required_f64(
+                &parsed,
+                "strategy",
+                "min_expected_order_ev_usd",
+            )?,
+            target_edge_per_share: required_f64(&parsed, "strategy", "target_edge_per_share")?,
+            base_latency_buffer: required_f64(&parsed, "strategy", "base_latency_buffer")?,
+            model_error_buffer: required_f64(&parsed, "strategy", "model_error_buffer")?,
+            settlement_ambiguity_buffer: required_f64(
+                &parsed,
+                "strategy",
+                "settlement_ambiguity_buffer",
+            )?,
+            default_ambiguous_50_50_probability: required_f64(
+                &parsed,
+                "strategy",
+                "default_ambiguous_50_50_probability",
+            )?,
+            default_refund_probability: required_f64(
+                &parsed,
+                "strategy",
+                "default_refund_probability",
+            )?,
+            max_slippage: required_f64(&parsed, "strategy", "max_slippage")?,
+            min_expected_fill_ratio: required_f64(&parsed, "strategy", "min_expected_fill_ratio")?,
+            book_stability_min: required_f64(&parsed, "strategy", "book_stability_min")?,
+            max_conflict_spread: required_f64(&parsed, "strategy", "max_conflict_spread")?,
+        };
+
+        let sizing = SizingConfig {
+            base_order_usd: required_f64(&parsed, "sizing", "base_order_usd")?,
+            max_order_usd: required_f64(&parsed, "sizing", "max_order_usd")?,
+            max_edge_multiplier: required_f64(&parsed, "sizing", "max_edge_multiplier")?,
+            kelly_fraction_multiplier: required_f64(
+                &parsed,
+                "sizing",
+                "kelly_fraction_multiplier",
+            )?,
+            dynamic_sizing_min_settled_fills: parsed
+                .required_u64("sizing", "dynamic_sizing_min_settled_fills")?,
         };
 
         let time = TimeConfig {
@@ -264,6 +336,8 @@ impl Config {
             wallet,
             market,
             data,
+            strategy,
+            sizing,
             time,
             database,
             present_sections: parsed.section_names(),
@@ -496,6 +570,7 @@ fn validate_required_schema(parsed: &ParsedToml) -> Result<(), ConfigError> {
     parsed.required_decimal_text("strategy", "max_slippage")?;
     parsed.required_decimal_text("strategy", "min_expected_fill_ratio")?;
     parsed.required_decimal_text("strategy", "book_stability_min")?;
+    parsed.required_decimal_text("strategy", "max_conflict_spread")?;
 
     parsed.required_string("execution", "order_type")?;
     parsed.required_bool("execution", "one_order_per_window")?;
@@ -532,6 +607,19 @@ fn validate_required_schema(parsed: &ParsedToml) -> Result<(), ConfigError> {
     parsed.required_bool("database", "fsync_on_order_state_change")?;
 
     Ok(())
+}
+
+fn required_f64(
+    parsed: &ParsedToml,
+    section: &'static str,
+    key: &'static str,
+) -> Result<f64, ConfigError> {
+    let text = parsed.required_decimal_text(section, key)?;
+    text.parse().map_err(|_| ConfigError::InvalidValue {
+        section,
+        key,
+        expected: "decimal number",
+    })
 }
 
 const REQUIRED_SECTIONS: &[&str] = &[

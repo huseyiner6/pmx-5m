@@ -5,6 +5,7 @@ pub mod fee_schema;
 pub mod geoblock;
 pub mod market_discovery;
 pub mod market_rules;
+pub mod orderbook;
 pub mod polymarket_client;
 pub mod raw_endpoint;
 pub mod server_time;

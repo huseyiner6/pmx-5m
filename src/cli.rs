@@ -7,13 +7,17 @@ use crate::risk::kill_switch::{
     first_run_block, write_stop_trading_with_audit, KillSwitchError, RunBlock, StopTradingFile,
 };
 use crate::state::repositories::{
-    record_fee_snapshot, record_market_window, record_raw_payload_index,
-    update_market_window_fee_fields, FeeSnapshotRecord, MarketWindowFeeUpdate, MarketWindowRecord,
-    RawPayloadIndexRecord,
+    record_book_snapshot, record_decision, record_fee_snapshot, record_market_window,
+    record_raw_payload_index, record_risk_gate_evaluation, update_market_window_fee_fields,
+    BookSnapshotRecord, DecisionRecord, FeeSnapshotRecord, MarketWindowFeeUpdate,
+    MarketWindowRecord, RawPayloadIndexRecord, RiskGateEvaluationRecord,
 };
 use crate::state::sqlite::initialize_database;
-use crate::strategy::fee_model::validate_tick_size;
+use crate::strategy::ambiguity_model::apply_basis_probability_shrink;
+use crate::strategy::ev_model::{evaluate_decision, DecisionInput, DecisionOutput, DecisionSide};
+use crate::strategy::fee_model::{compute_fee_per_share, validate_tick_size, FeeModelInput};
 use crate::strategy::threshold_model::{compute_p_up, stress_test_p_up, ThresholdModelInput};
+use crate::strategy::vwap::{compute_executable_vwap, VwapInput};
 use crate::time::clock_skew_guard::{
     aggregate_time_report, evaluate_http_date_offset, evaluate_ntp, evaluate_server_offset,
     ClockSkewThresholds, TimeCheckStatus,
@@ -26,6 +30,7 @@ use crate::venue::fee_schema::fee_schema_from_live;
 use crate::venue::geoblock::GeoblockStatus;
 use crate::venue::market_discovery::discover_candidates;
 use crate::venue::market_rules::{compute_window_key, MarketRules, MarketVerdict};
+use crate::venue::orderbook::{parse_orderbook_snapshot, OrderbookSnapshot};
 use crate::venue::polymarket_client::{PolymarketClientError, PolymarketReadonlyClient};
 use crate::venue::raw_endpoint::RawEndpointClient;
 use crate::venue::server_time::unix_time_ms;
@@ -155,7 +160,7 @@ where
 pub fn help_text() -> String {
     let commands = REQUIRED_COMMANDS.join("\n  ");
     format!(
-        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m latency-probe --feeds\n  pmx5m shadow --windows N --data-only\n  pmx5m shadow --windows N --model-dry-run\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
+        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m latency-probe --feeds\n  pmx5m shadow --windows N --data-only\n  pmx5m shadow --windows N --model-dry-run\n  pmx5m shadow --ev-only --windows 50\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
     )
 }
 
@@ -581,6 +586,10 @@ fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
 
     if has_flag(args, "--model-dry-run") {
         return shadow_model_dry_run(windows, output);
+    }
+
+    if has_flag(args, "--ev-only") {
+        return shadow_ev_only(windows, output);
     }
 
     future_stub("shadow", 17, output)
@@ -1212,6 +1221,316 @@ fn shadow_model_dry_run<W: Write>(windows: u32, output: &mut W) -> Result<ExitCo
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+fn shadow_ev_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, CliError> {
+    if windows == 0 {
+        return Err(CliError::Usage(
+            "shadow --windows must be a positive integer".to_string(),
+        ));
+    }
+
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+    let connection = initialize_database(&config.database.path, config.database.wal)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+    let now_ms = unix_time_ms().map_err(|e| CliError::Usage(e.to_string()))?;
+    let run_id = format!("shadow-ev-only-{now_ms}");
+    let version = env!("CARGO_PKG_VERSION");
+
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO runs \
+             (run_id, profile, mode, started_at, git_commit, config_hash, binary_version) \
+             VALUES ('{run_id}', 'shadow-readonly', 'ev_only', \
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'unknown', \
+             'pmx5m-v{version}', '{version}');"
+        ))
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+    let raw_dir = Path::new("artifacts/sprint_10/raw_payloads");
+    let norm_dir = Path::new("artifacts/sprint_10/normalized");
+    let dump_dir = Path::new("artifacts/sprint_10/sqlite_dump");
+    fs::create_dir_all(raw_dir)?;
+    fs::create_dir_all(norm_dir)?;
+    fs::create_dir_all(dump_dir)?;
+
+    let fixture_path = raw_dir.join("orderbook_fixture_btc5m_up.json");
+    let fixture_body = fs::read_to_string(&fixture_path)?;
+    let snapshot = parse_orderbook_snapshot(&fixture_body)
+        .map_err(|e| CliError::Usage(format!("orderbook fixture parse failed: {e}")))?;
+    let condition_id =
+        crate::venue::clob_market_info::extract_json_string_field(&fixture_body, "condition_id")
+            .ok_or_else(|| CliError::Usage("orderbook fixture missing condition_id".to_string()))?;
+
+    let p_model = fixture_model_probability(&fixture_body, &config)?;
+    let vwap = compute_executable_vwap(&VwapInput {
+        asks: &snapshot.asks,
+        order_usd: config.sizing.base_order_usd,
+        min_expected_fill_ratio: config.strategy.min_expected_fill_ratio,
+        max_slippage: config.strategy.max_slippage,
+    })
+    .map_err(|e| CliError::Usage(format!("orderbook fixture rejected: {e}")))?;
+
+    let fee_schema = fee_schema_from_live(&fixture_body, &fixture_body);
+    let fee_input = FeeModelInput::from_live_schema(
+        condition_id.clone(),
+        &fee_schema,
+        now_ms,
+        snapshot.raw_payload_hash.clone(),
+    );
+    let fee_per_share = compute_fee_per_share(&fee_input, vwap.executable_vwap_price)
+        .map_err(|e| CliError::Usage(format!("fee fixture rejected: {e}")))?;
+
+    let mut rejected = 0_u32;
+    let mut persisted_decisions = 0_u32;
+    let mut norm_rows = Vec::new();
+
+    for index in 0..windows {
+        let window_key = format!("{condition_id}:sprint10:{index:04}");
+        record_book_snapshot(
+            &connection,
+            &book_snapshot_record(&run_id, &window_key, &condition_id, &snapshot, &config),
+        )
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+        let decision = evaluate_decision(&DecisionInput {
+            window_key: window_key.clone(),
+            condition_id: condition_id.clone(),
+            side: DecisionSide::Up,
+            p_model,
+            p_ambiguous_50_50: config.strategy.default_ambiguous_50_50_probability,
+            p_refund: config.strategy.default_refund_probability,
+            expected_refund_per_share: 0.0,
+            executable_vwap_price: vwap.executable_vwap_price,
+            best_ask: vwap.best_ask,
+            expected_fill_ratio: vwap.expected_fill_ratio,
+            fee_per_share,
+            slippage: vwap.slippage,
+            latency_buffer: config.strategy.base_latency_buffer,
+            model_error_buffer: config.strategy.model_error_buffer,
+            settlement_ambiguity_buffer: config.strategy.settlement_ambiguity_buffer,
+            order_usd: config.sizing.base_order_usd,
+            module_probabilities: conflict_fixture_probabilities(p_model),
+            max_conflict_spread: config.strategy.max_conflict_spread,
+            min_expected_order_ev_usd: config.strategy.min_expected_order_ev_usd,
+        })
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+
+        if decision.reject_reason.is_some() {
+            rejected += 1;
+        }
+
+        let decision_id = record_decision(
+            &connection,
+            &decision_record_from_output(&run_id, &decision),
+        )
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+        persisted_decisions += 1;
+
+        if let Some(gate_name) = decision.first_failed_gate.as_deref() {
+            record_risk_gate_evaluation(
+                &connection,
+                &RiskGateEvaluationRecord {
+                    run_id: run_id.clone(),
+                    decision_id: Some(decision_id),
+                    window_key: decision.window_key.clone(),
+                    gate_number: 1,
+                    gate_name: gate_name.to_string(),
+                    pass_fail: "FAIL".to_string(),
+                    observed_value: format!("{:.6}", decision.conflict_spread),
+                    threshold_value: format!("{:.6}", config.strategy.max_conflict_spread),
+                    reject_reason: decision.reject_reason.clone(),
+                    first_failed_gate: decision.first_failed_gate.clone(),
+                },
+            )
+            .map_err(|e| CliError::Usage(e.to_string()))?;
+        }
+
+        norm_rows.push(decision_summary_json(&decision));
+    }
+
+    let decisions_q = format!("SELECT COUNT(*) FROM decisions WHERE run_id = '{run_id}';");
+    let book_q = format!("SELECT COUNT(*) FROM book_snapshots WHERE run_id = '{run_id}';");
+    let gate_q = format!("SELECT COUNT(*) FROM risk_gate_evaluations WHERE run_id = '{run_id}';");
+    let decision_count = connection.query_single_i64(&decisions_q).unwrap_or(0);
+    let book_count = connection.query_single_i64(&book_q).unwrap_or(0);
+    let gate_count = connection.query_single_i64(&gate_q).unwrap_or(0);
+
+    let normalized = format!(
+        "{{\"run_id\":\"{run_id}\",\"fixture_source\":\"deterministic_archived_orderbook_like_fixture\",\
+         \"windows_requested\":{windows},\"decisions\":[{}]}}",
+        norm_rows.join(",")
+    );
+    fs::write(norm_dir.join(format!("{run_id}.json")), normalized)?;
+    fs::write(
+        dump_dir.join(format!("{run_id}.json")),
+        format!(
+            "{{\"run_id\":\"{run_id}\",\"book_snapshots\":{book_count},\
+             \"decisions\":{decision_count},\"risk_gate_evaluations\":{gate_count}}}"
+        ),
+    )?;
+
+    writeln!(
+        output,
+        "{{\"status\":\"ok\",\"command\":\"shadow\",\"ev_only\":true,\
+         \"windows_requested\":{windows},\"live_orders\":false,\
+         \"fixture_source\":\"deterministic_archived_orderbook_like_fixture\",\
+         \"book_snapshots\":{book_count},\"decisions\":{persisted_decisions},\
+         \"rejected\":{rejected},\"risk_gate_evaluations\":{gate_count}}}"
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn fixture_model_probability(body: &str, config: &Config) -> Result<f64, CliError> {
+    let spot_price_usd = required_fixture_f64(body, "spot_price_usd")?;
+    let strike_price_usd = required_fixture_f64(body, "strike_price_usd")?;
+    let tau_seconds = required_fixture_f64(body, "tau_seconds")?;
+    let sigma_per_sqrt_second = required_fixture_f64(body, "sigma_per_sqrt_second")?;
+    let model_input = ThresholdModelInput {
+        spot_price_usd,
+        strike_price_usd,
+        tau_seconds,
+        sigma_per_sqrt_second,
+        sigma_floor_per_sqrt_second: config.data.sigma_floor_per_sqrt_second,
+        threshold: 0.55,
+    };
+    let output = compute_p_up(&model_input).map_err(|e| CliError::Usage(e.as_str().to_string()))?;
+    Ok(apply_basis_probability_shrink(
+        output.p_up_raw,
+        config.data.basis_mid_confidence_multiplier,
+    ))
+}
+
+fn required_fixture_f64(body: &str, key: &str) -> Result<f64, CliError> {
+    let text = crate::venue::clob_market_info::extract_json_number_field(body, key)
+        .ok_or_else(|| CliError::Usage(format!("orderbook fixture missing {key}")))?;
+    text.parse::<f64>()
+        .map_err(|_| CliError::Usage(format!("orderbook fixture invalid {key}")))
+}
+
+fn conflict_fixture_probabilities(p_model: f64) -> Vec<f64> {
+    vec![
+        p_model,
+        (p_model - 0.12).clamp(0.01, 0.99),
+        (p_model + 0.03).clamp(0.01, 0.99),
+    ]
+}
+
+fn book_snapshot_record(
+    run_id: &str,
+    window_key: &str,
+    condition_id: &str,
+    snapshot: &OrderbookSnapshot,
+    config: &Config,
+) -> BookSnapshotRecord {
+    let best_ask = snapshot.best_ask();
+    let best_bid = snapshot.best_bid();
+    let ask_depth_1c = best_ask
+        .map(|ask| snapshot.ask_depth_within_price(ask + 0.01))
+        .unwrap_or(0.0);
+    let bid_depth_1c = best_bid
+        .map(|bid| {
+            snapshot
+                .bids
+                .iter()
+                .filter(|level| level.price >= bid - 0.01)
+                .map(|level| level.size)
+                .sum()
+        })
+        .unwrap_or(0.0);
+
+    BookSnapshotRecord {
+        run_id: run_id.to_string(),
+        window_key: window_key.to_string(),
+        condition_id: condition_id.to_string(),
+        token_id: snapshot.token_id.clone(),
+        side: "UP".to_string(),
+        best_bid,
+        best_ask,
+        bid_depth_1c,
+        ask_depth_1c,
+        best_ask_age_ms: Some(0),
+        cancel_rate_1s: 0.0,
+        replace_rate_1s: 0.0,
+        spread_widening_bps_1s: 0.0,
+        depth_delta_1s: 0.0,
+        book_stability_score: config.strategy.book_stability_min,
+        tick_size_stale: false,
+        raw_payload_hash: snapshot.raw_payload_hash.clone(),
+    }
+}
+
+fn decision_record_from_output(run_id: &str, decision: &DecisionOutput) -> DecisionRecord {
+    DecisionRecord {
+        run_id: run_id.to_string(),
+        window_key: decision.window_key.clone(),
+        condition_id: decision.condition_id.clone(),
+        side: decision.side.as_str().to_string(),
+        p_model: decision.p_model,
+        p_ambiguous_50_50: decision.p_ambiguous_50_50,
+        p_refund: decision.p_refund,
+        binary_mass: decision.binary_mass,
+        expected_payout_side: decision.expected_payout_side,
+        executable_vwap_price: decision.executable_vwap_price,
+        best_ask: decision.best_ask,
+        expected_fill_ratio: decision.expected_fill_ratio,
+        fee_per_share: decision.fee_per_share,
+        slippage: decision.slippage,
+        latency_buffer: decision.latency_buffer,
+        model_error_buffer: decision.model_error_buffer,
+        settlement_ambiguity_buffer: decision.settlement_ambiguity_buffer,
+        net_ev_side_per_share: decision.net_ev_side_per_share,
+        expected_order_ev: decision.expected_order_ev,
+        conflict_spread: decision.conflict_spread,
+        conflict_verdict: decision.conflict_verdict.as_str().to_string(),
+        reject_reason: decision.reject_reason.clone(),
+        first_failed_gate: decision.first_failed_gate.clone(),
+    }
+}
+
+fn decision_summary_json(decision: &DecisionOutput) -> String {
+    let reject_reason = decision
+        .reject_reason
+        .as_deref()
+        .map(json_escape)
+        .unwrap_or_else(|| "NONE".to_string());
+    let first_failed_gate = decision
+        .first_failed_gate
+        .as_deref()
+        .map(json_escape)
+        .unwrap_or_else(|| "NONE".to_string());
+    format!(
+        "{{\"window_key\":\"{}\",\"condition_id\":\"{}\",\"side\":\"{}\",\
+         \"p_model\":{:.6},\"p_ambiguous_50_50\":{:.6},\"p_refund\":{:.6},\
+         \"expected_payout_side\":{:.6},\"executable_vwap_price\":{:.6},\
+         \"best_ask\":{:.6},\"expected_fill_ratio\":{:.6},\"fee_per_share\":{:.6},\
+         \"slippage\":{:.6},\"latency_buffer\":{:.6},\"model_error_buffer\":{:.6},\
+         \"settlement_ambiguity_buffer\":{:.6},\"net_ev_side_per_share\":{:.6},\
+         \"expected_order_ev\":{:.6},\"conflict_spread\":{:.6},\
+         \"conflict_verdict\":\"{}\",\"reject_reason\":\"{}\",\
+         \"first_failed_gate\":\"{}\"}}",
+        json_escape(&decision.window_key),
+        json_escape(&decision.condition_id),
+        decision.side.as_str(),
+        decision.p_model,
+        decision.p_ambiguous_50_50,
+        decision.p_refund,
+        decision.expected_payout_side,
+        decision.executable_vwap_price,
+        decision.best_ask,
+        decision.expected_fill_ratio,
+        decision.fee_per_share,
+        decision.slippage,
+        decision.latency_buffer,
+        decision.model_error_buffer,
+        decision.settlement_ambiguity_buffer,
+        decision.net_ev_side_per_share,
+        decision.expected_order_ev,
+        decision.conflict_spread,
+        decision.conflict_verdict.as_str(),
+        reject_reason,
+        first_failed_gate
+    )
 }
 
 fn run_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {

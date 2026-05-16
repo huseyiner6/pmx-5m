@@ -1,0 +1,30 @@
+{
+  "fixture_source": "deterministic_archived_orderbook_like_fixture",
+  "condition_id": "cond-s10-btc5m",
+  "window_key": "cond-s10-btc5m:fixture:1747137300000",
+  "market_slug": "btc-updown-5m-sprint10-fixture",
+  "token_id": "token-up-s10",
+  "side": "UP",
+  "observed_at_ms": 1747137240000,
+  "spot_price_usd": 63120.0,
+  "strike_price_usd": 63000.0,
+  "tau_seconds": 300.0,
+  "sigma_per_sqrt_second": 0.00018,
+  "taker_base_fee": 0,
+  "maker_base_fee": 0,
+  "fd": {
+    "r": 0.02,
+    "e": 0,
+    "to": "TAKER"
+  },
+  "bids": [
+    { "price": "0.510", "size": "10.0" },
+    { "price": "0.505", "size": "9.0" },
+    { "price": "0.500", "size": "8.0" }
+  ],
+  "asks": [
+    { "price": "0.520", "size": "4.0" },
+    { "price": "0.525", "size": "4.0" },
+    { "price": "0.530", "size": "6.0" }
+  ]
+}

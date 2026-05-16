@@ -472,6 +472,167 @@ pub fn fee_snapshot_exists_for_window(
     Ok(connection.query_single_i64(&sql)? > 0)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookSnapshotRecord {
+    pub run_id: String,
+    pub window_key: String,
+    pub condition_id: String,
+    pub token_id: String,
+    pub side: String,
+    pub best_bid: Option<f64>,
+    pub best_ask: Option<f64>,
+    pub bid_depth_1c: f64,
+    pub ask_depth_1c: f64,
+    pub best_ask_age_ms: Option<i64>,
+    pub cancel_rate_1s: f64,
+    pub replace_rate_1s: f64,
+    pub spread_widening_bps_1s: f64,
+    pub depth_delta_1s: f64,
+    pub book_stability_score: f64,
+    pub tick_size_stale: bool,
+    pub raw_payload_hash: String,
+}
+
+pub fn record_book_snapshot(
+    connection: &SqliteConnection,
+    record: &BookSnapshotRecord,
+) -> Result<(), RepositoryError> {
+    let tick_size_stale = if record.tick_size_stale { 1 } else { 0 };
+    let sql = format!(
+        "INSERT INTO book_snapshots \
+         (run_id, window_key, condition_id, token_id, side, best_bid, best_ask, \
+         bid_depth_1c, ask_depth_1c, best_ask_age_ms, cancel_rate_1s, replace_rate_1s, \
+         spread_widening_bps_1s, depth_delta_1s, book_stability_score, tick_size_stale, \
+         raw_payload_hash) VALUES \
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_quote(&record.window_key),
+        sql_quote(&record.condition_id),
+        sql_quote(&record.token_id),
+        sql_quote(&record.side),
+        sql_optional_f64(record.best_bid),
+        sql_optional_f64(record.best_ask),
+        sql_f64(record.bid_depth_1c),
+        sql_f64(record.ask_depth_1c),
+        sql_optional_i64(record.best_ask_age_ms),
+        sql_f64(record.cancel_rate_1s),
+        sql_f64(record.replace_rate_1s),
+        sql_f64(record.spread_widening_bps_1s),
+        sql_f64(record.depth_delta_1s),
+        sql_f64(record.book_stability_score),
+        tick_size_stale,
+        sql_quote(&record.raw_payload_hash)
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecisionRecord {
+    pub run_id: String,
+    pub window_key: String,
+    pub condition_id: String,
+    pub side: String,
+    pub p_model: f64,
+    pub p_ambiguous_50_50: f64,
+    pub p_refund: f64,
+    pub binary_mass: f64,
+    pub expected_payout_side: f64,
+    pub executable_vwap_price: f64,
+    pub best_ask: f64,
+    pub expected_fill_ratio: f64,
+    pub fee_per_share: f64,
+    pub slippage: f64,
+    pub latency_buffer: f64,
+    pub model_error_buffer: f64,
+    pub settlement_ambiguity_buffer: f64,
+    pub net_ev_side_per_share: f64,
+    pub expected_order_ev: f64,
+    pub conflict_spread: f64,
+    pub conflict_verdict: String,
+    pub reject_reason: Option<String>,
+    pub first_failed_gate: Option<String>,
+}
+
+pub fn record_decision(
+    connection: &SqliteConnection,
+    record: &DecisionRecord,
+) -> Result<i64, RepositoryError> {
+    let reject_reason = record.reject_reason.as_deref().unwrap_or("NONE");
+    let sql = format!(
+        "INSERT INTO decisions \
+         (run_id, window_key, condition_id, side, p_model, p_ambiguous_50_50, p_refund, \
+         binary_mass, expected_payout_side, executable_vwap_price, best_ask, \
+         expected_fill_ratio, fee_per_share, slippage, latency_buffer, model_error_buffer, \
+         settlement_ambiguity_buffer, net_ev_side_per_share, expected_order_ev, \
+         conflict_spread, conflict_verdict, reject_reason, first_failed_gate) VALUES \
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_quote(&record.window_key),
+        sql_quote(&record.condition_id),
+        sql_quote(&record.side),
+        sql_f64(record.p_model),
+        sql_f64(record.p_ambiguous_50_50),
+        sql_f64(record.p_refund),
+        sql_f64(record.binary_mass),
+        sql_f64(record.expected_payout_side),
+        sql_f64(record.executable_vwap_price),
+        sql_f64(record.best_ask),
+        sql_f64(record.expected_fill_ratio),
+        sql_f64(record.fee_per_share),
+        sql_f64(record.slippage),
+        sql_f64(record.latency_buffer),
+        sql_f64(record.model_error_buffer),
+        sql_f64(record.settlement_ambiguity_buffer),
+        sql_f64(record.net_ev_side_per_share),
+        sql_f64(record.expected_order_ev),
+        sql_f64(record.conflict_spread),
+        sql_quote(&record.conflict_verdict),
+        sql_quote(reject_reason),
+        sql_optional_text(record.first_failed_gate.as_deref())
+    );
+    connection.execute_batch(&sql)?;
+    Ok(connection.query_single_i64("SELECT last_insert_rowid();")?)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RiskGateEvaluationRecord {
+    pub run_id: String,
+    pub decision_id: Option<i64>,
+    pub window_key: String,
+    pub gate_number: i64,
+    pub gate_name: String,
+    pub pass_fail: String,
+    pub observed_value: String,
+    pub threshold_value: String,
+    pub reject_reason: Option<String>,
+    pub first_failed_gate: Option<String>,
+}
+
+pub fn record_risk_gate_evaluation(
+    connection: &SqliteConnection,
+    record: &RiskGateEvaluationRecord,
+) -> Result<(), RepositoryError> {
+    let sql = format!(
+        "INSERT INTO risk_gate_evaluations \
+         (run_id, decision_id, window_key, gate_number, gate_name, pass_fail, observed_value, \
+         threshold_value, reject_reason, first_failed_gate) VALUES \
+         ({}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_optional_i64(record.decision_id),
+        sql_quote(&record.window_key),
+        record.gate_number,
+        sql_quote(&record.gate_name),
+        sql_quote(&record.pass_fail),
+        sql_quote(&record.observed_value),
+        sql_quote(&record.threshold_value),
+        sql_optional_text(record.reject_reason.as_deref()),
+        sql_optional_text(record.first_failed_gate.as_deref())
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
 fn ensure_secret_safe(field: &str, value: &str) -> Result<(), RepositoryError> {
     if contains_private_key_pattern(value) {
         Err(RepositoryError::UnsafeReportValue(format!(
@@ -514,6 +675,17 @@ fn sql_quote(value: &str) -> String {
 fn sql_optional_i64(value: Option<i64>) -> String {
     match value {
         Some(value) => value.to_string(),
+        None => "NULL".to_string(),
+    }
+}
+
+fn sql_f64(value: f64) -> String {
+    format!("{value:.12}")
+}
+
+fn sql_optional_f64(value: Option<f64>) -> String {
+    match value {
+        Some(value) => sql_f64(value),
         None => "NULL".to_string(),
     }
 }

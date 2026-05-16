@@ -1,4 +1,5 @@
 use crate::venue::fee_schema::{FeeSchema, FeeVerdict, FeesEnabled, FeesEnabledSource};
+use std::fmt;
 
 /// Tracks the provenance of a FeeModelInput. Hardcoded inputs are rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +118,77 @@ pub fn validate_order_size(order_size: i64, mos: i64) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeeModelError {
+    HardcodedRate,
+    FeeSchemaUnknown,
+    FeeSchemaNotTradable(String),
+    FeeRateInvalid,
+    PriceInvalid,
+}
+
+impl FeeModelError {
+    pub fn reject_reason(&self) -> &'static str {
+        match self {
+            Self::HardcodedRate => "NO_HARDCODED_PRODUCTION_FEE_RATE",
+            Self::FeeSchemaUnknown => "NO_TRADE_FEE_SCHEMA_UNKNOWN",
+            Self::FeeSchemaNotTradable(_) => "NO_TRADE_FEE_SCHEMA_UNKNOWN",
+            Self::FeeRateInvalid => "NO_TRADE_FEE_RATE_MISSING",
+            Self::PriceInvalid => "SKIP_INVALID_EXECUTION_INPUT",
+        }
+    }
+}
+
+impl fmt::Display for FeeModelError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HardcodedRate => write!(formatter, "hardcoded fee rates are rejected"),
+            Self::FeeSchemaUnknown => write!(formatter, "fee schema unknown"),
+            Self::FeeSchemaNotTradable(verdict) => {
+                write!(formatter, "fee schema verdict blocks trade: {verdict}")
+            }
+            Self::FeeRateInvalid => write!(formatter, "fee_rate_live is invalid"),
+            Self::PriceInvalid => write!(formatter, "executable_vwap_price is invalid"),
+        }
+    }
+}
+
+impl std::error::Error for FeeModelError {}
+
+pub fn compute_fee_per_share(
+    input: &FeeModelInput,
+    executable_vwap_price: f64,
+) -> Result<f64, FeeModelError> {
+    if executable_vwap_price <= 0.0
+        || executable_vwap_price >= 1.0
+        || !executable_vwap_price.is_finite()
+    {
+        return Err(FeeModelError::PriceInvalid);
+    }
+
+    input.validate().map_err(|_| FeeModelError::HardcodedRate)?;
+    let verdict = input.evaluate();
+    let fee_rate_live = match verdict {
+        FeeVerdict::Ok { ref fee_rate_live }
+        | FeeVerdict::FeesEnabledUnknownWarn { ref fee_rate_live } => fee_rate_live.as_str(),
+        FeeVerdict::NoTradeFeeSchemaUnknown => return Err(FeeModelError::FeeSchemaUnknown),
+        other => {
+            return Err(FeeModelError::FeeSchemaNotTradable(
+                other.as_str().to_string(),
+            ))
+        }
+    };
+
+    let fee_rate = fee_rate_live
+        .parse::<f64>()
+        .map_err(|_| FeeModelError::FeeRateInvalid)?;
+    if fee_rate < 0.0 || !fee_rate.is_finite() {
+        return Err(FeeModelError::FeeRateInvalid);
+    }
+
+    Ok(fee_rate * executable_vwap_price * (1.0 - executable_vwap_price))
 }
 
 /// Validate that a price string is aligned to the tick size.
