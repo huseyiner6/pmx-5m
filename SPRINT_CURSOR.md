@@ -1,7 +1,7 @@
-current_sprint: 9
-last_closed_sprint: 9
-last_closed_commit: 7ad1d928a070f57bb1019dc541b5f3274f5d28fd
+current_sprint: 10
+last_closed_sprint: 10
+last_closed_commit: 0a2dab9e73248cf9c1a77eefbb90fc78c5c165e8
 sprint_status: PASSED
-next_required_sprint: 10
+next_required_sprint: 11
 blocked_reason: NONE
 blocked_evidence_file: NONE
