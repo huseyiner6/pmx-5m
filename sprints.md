@@ -908,6 +908,26 @@ net EV
 reject reason
 ```
 
+### Alpha Doctrine Overlay (Sprint 10)
+
+Add to `decisions` table and EV model:
+
+```text
+- conflict_spread field: max(p_values) - min(p_values) across available modules
+- confidence field: weighted average of module p_values
+- strength field: average of module strengths
+- reject reason SKIP_INTERNAL_CONFLICT when conflict_spread > max_conflict_spread
+- reject reason SKIP_FEE_OR_EXECUTION_KILLS_EDGE when fee + slippage + latency + exit_cost >= raw_edge
+- full EV decomposition must include: taker_fee, slippage, latency_haircut, ambiguity_haircut, tail_risk_haircut, exit_cost_haircut
+```
+
+Hard rule:
+
+```text
+Weighted average of contradictory module signals is forbidden.
+SKIP_INTERNAL_CONFLICT is a pre-order filter, not a post-hoc label.
+```
+
 ### Confidence
 
 ```text
@@ -971,6 +991,25 @@ Calm synthetic book is insufficient.
 
 ```text
 decision journal shows adverse-selection, latency, and tick-size guard metrics for every candidate
+```
+
+### Alpha Doctrine Overlay (Sprint 11)
+
+Add feed quality gates:
+
+```text
+- discard first orderbook snapshot per window (cold feed guard)
+- jitter tracking: record orderbook_update_gap_ms and flag jitter spikes
+- stale tick guard: reject if best_ask_age_ms > 750 or orderbook_update_gap_ms > 500
+- FAK fillability estimate must use only ticks that have survived the first-snapshot discard
+- tick-size-change enforcement: any tick_size_change event invalidates current snapshot;
+  must refresh getClobMarketInfo and discard stale depth estimates
+```
+
+Hard rule:
+
+```text
+Adverse selection filter operates on observed real data, never synthetic calm-book fixtures alone.
 ```
 
 ### Confidence
@@ -1044,6 +1083,25 @@ Every risk gate must have:
 
 ```text
 risk report can explain exactly why each rejected trade was rejected
+```
+
+### Alpha Doctrine Overlay (Sprint 12)
+
+Implement typed `RiskGateVerdict` enum (see pdr.md §35):
+
+```text
+- RiskGateVerdict::Allow is the ONLY path to order placement
+- Every other variant blocks placement at the gate engine level
+- Writing a tracing/log warning is not enforcement; verdict must be returned as a typed value
+- risk_gate_evaluations row must persist the typed verdict, not only a string reason
+- geoblock block/unknown must produce BlockGeography or equivalent — never downgraded to a warning
+- unknown order state must produce BlockUnknownOrderState — new orders blocked until reconciled
+```
+
+Hard rule:
+
+```text
+A risk gate that returns a log line instead of a blocking verdict is a fake gate.
 ```
 
 ### Confidence
@@ -1182,6 +1240,29 @@ Generic 400 is never no-fill.
 No submitted order can remain outside known terminal state unless engine HALTED
 ```
 
+### Alpha Doctrine Overlay (Sprint 14)
+
+Implement Order Truth Doctrine (see pdr.md §34):
+
+```text
+- OrderTruthState enum required: Submitted, Acked, PartiallyFilled, Filled, Cancelled,
+  Rejected, Expired, UnknownTimeout, ReconciledNoFill, ReconciledFill
+- PositionTruthState enum required: NoPosition, Open, PartiallyOpen, Closing, Closed,
+  SettledWin, SettledLoss, SettledTieOrRefund, UnknownRequiresReconciliation
+- Timeout → UnknownTimeout: do not count win-rate, do not count PnL,
+  do not open internal position, trigger reconciliation, block new orders until resolved
+- Generic 400 must never be reclassified as no-fill
+- External fill verification is required before any position is opened internally
+- If bot cannot prove fill externally, position state must remain UnknownRequiresReconciliation
+```
+
+Hard rule:
+
+```text
+Submitted ≠ Filled. Acked ≠ Filled. Timeout ≠ Filled.
+No internal position may open before external fill proof exists.
+```
+
 ### Confidence
 
 ```text
@@ -1256,6 +1337,26 @@ unrealized PnL
 reconciliation diff
 ```
 
+### Alpha Doctrine Overlay (Sprint 15)
+
+Implement externally reconciled PnL doctrine (see pdr.md §34):
+
+```text
+- PnL is realized only after one of: official resolution, 50/50 outcome, observed refund, or redemption completed
+- Unresolved positions must never appear as realized PnL in any report or ledger row
+- Balance/position mismatch (ledger_pnl vs trading_wallet_delta outside tolerance) means
+  PnL is unknown — halt new trading, write RECONCILIATION_DRIFT
+- Manual wallet delta must be explicitly classified before inclusion or exclusion from trading PnL
+- If the bot cannot reconcile balance and position, PnL is unknown — it must not be estimated
+```
+
+Hard rule:
+
+```text
+Internal counter ≠ PnL truth.
+Ledger realized PnL requires external settlement evidence or redemption proof.
+```
+
 ### Confidence
 
 ```text
@@ -1322,6 +1423,28 @@ already-halted
 
 ```text
 Operator can stop engine, inspect ledger, and export report without private-key read
+```
+
+### Alpha Doctrine Overlay (Sprint 16)
+
+Enforce order truth preservation and report integrity:
+
+```text
+- panic command must flush and persist all open order states before halting;
+  no order may be abandoned in an unknown state during panic
+- panic must write STOP_TRADING before attempting any cancel; halt is unconditional
+- daily report must include: risk verdicts for all rejected decisions (typed verdict, not only reason string),
+  reconciliation evidence (diff, tolerance, classification), and order-truth summary
+  (how many orders reached each terminal state)
+- report command must not access private key under any code path
+- no report may present unrealized PnL as realized
+```
+
+Hard rule:
+
+```text
+Panic preserves order truth. It does not erase it.
+A report that omits reconciliation evidence is incomplete.
 ```
 
 ### Confidence
@@ -1404,6 +1527,27 @@ fee schema conflict frequent
 reference or book data too stale
 model worse than market baseline with no compensating execution signal
 reject reasons include UNKNOWN
+```
+
+### Alpha Doctrine Overlay (Sprint 17)
+
+Shadow run must include conflict and regime evidence (see pdr.md §36–38):
+
+```text
+- conflict_skip_rate: fraction of candidates skipped due to SKIP_INTERNAL_CONFLICT
+- regime_buckets.csv: seconds_to_expiry bucket × side × hour_utc × weekday/weekend
+  with WR, net PnL, fee paid, slippage, fill rate, no-fill rate per bucket
+- fee_adjusted_ev_report.csv: every decision shows raw edge and fee+slippage+latency-adjusted EV
+- reject_reason_histogram.csv: count of each reject reason code including conflict skips
+- no_fill_assumptions.md: document what FAK no-fill rate was observed and what was assumed
+- execution_quality_metrics.csv: fill rate, partial fill rate, slippage vs estimate, latency profile
+```
+
+Hard rule:
+
+```text
+Shadow run must produce regime evidence and conflict-skip evidence.
+A shadow run that only reports WR without fee-adjusted EV is incomplete.
 ```
 
 ### Confidence
@@ -1561,6 +1705,29 @@ shadow EV summary
 live execution summary
 top 5 failure risks
 next recommendation
+```
+
+### Alpha Doctrine Overlay (Sprint 18)
+
+Monetization verdict must use externally reconciled net PnL, not win-rate alone (see pdr.md §39):
+
+```text
+- monetization_verdict.md must include externally reconciled net PnL as the primary metric
+- win-rate is a supporting diagnostic only; it must not be used as the sole CONTINUE/KILL criterion
+- verdict inputs must include: fees, slippage, latency, no-fill rate, exit cost,
+  settlement/refund classification, order-state cleanliness, regime evidence
+- if any orders remain in UnknownTimeout or UnknownRequiresReconciliation, PnL is unknown;
+  CONTINUE verdict is blocked until reconciled
+- regime bucket evidence from Sprint 17 must be cited in the verdict
+- dynamic sizing must remain disabled; verdict on sizing upgrade requires >= 100 settled fills
+  with positive fee-adjusted PnL by regime
+```
+
+Hard rule:
+
+```text
+Win-rate ≠ monetization.
+CONTINUE requires externally reconciled net PnL evidence, not a winning ratio.
 ```
 
 ### Confidence

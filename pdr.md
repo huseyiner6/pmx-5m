@@ -2678,3 +2678,345 @@ Chainlink/RTDS reference freshness and CEX volatility quality are central failur
 Venue API/SDK behavior can change; doctor and integration tests must catch drift.
 A single unreconciled order or reconciliation drift must halt the engine.
 ```
+
+---
+
+## 33. Executive Alpha Overlay
+
+Source document: `PMX-5M_Executive_Alpha_Handoff_v1.1.md`
+
+This overlay injects execution doctrine into the existing PDR. It does not replace, renumber, or weaken any existing section.
+
+Priority order for resolving conflicts:
+
+```text
+1. Current repository state
+2. SPRINT_CURSOR.md
+3. This PDR (pdr.md)
+4. sprints.md
+5. Existing artifacts and sprint reports
+6. PMX-5M_Executive_Alpha_Handoff_v1.1.md as strategic overlay only
+```
+
+Core doctrine from overlay:
+
+```text
+Truth first.
+Execution second.
+Conflict filtering third.
+EV only after fees/slippage/latency/exit/reconciliation.
+Live canary only after preflight.
+Monetization verdict only after externally reconciled evidence.
+```
+
+Seven-part edge candidate:
+
+```text
+1. Truth edge — no phantom fills, no fake PnL, no unreconciled balance delta
+2. Execution edge — fresh book, valid tick, known fee, valid depth, FAK semantics understood
+3. Conflict edge — modules must agree; disagreement means SKIP_INTERNAL_CONFLICT
+4. Timing edge — entry bucket, seconds-to-expiry, latency, spread near expiry
+5. Regime edge — BTC 5m markets are not homogeneous; bad regimes must be disabled
+6. Exit edge — hold-to-resolution only if hold EV > exit EV after risk haircuts
+7. Reconciliation edge — ledger must account for fill/fee/gas/dust/realized PnL/wallet delta
+```
+
+---
+
+## 34. Order Truth Doctrine
+
+Source: Executive Alpha Handoff §11.
+
+This is the most important product standard.
+
+```text
+Submitted ≠ Filled
+Acked ≠ Filled
+Timeout ≠ Filled
+Bot log ≠ Exchange truth
+Internal counter ≠ PnL truth
+```
+
+Canonical order truth state enum (target for Sprint 14):
+
+```rust
+enum OrderTruthState {
+    Submitted,
+    Acked,
+    PartiallyFilled,
+    Filled,
+    Cancelled,
+    Rejected,
+    Expired,
+    UnknownTimeout,
+    ReconciledNoFill,
+    ReconciledFill,
+}
+```
+
+Canonical position truth state enum (target for Sprint 14–15):
+
+```rust
+enum PositionTruthState {
+    NoPosition,
+    Open,
+    PartiallyOpen,
+    Closing,
+    Closed,
+    SettledWin,
+    SettledLoss,
+    SettledTieOrRefund,
+    UnknownRequiresReconciliation,
+}
+```
+
+Timeout rule:
+
+```text
+If order confirmation times out:
+- mark UnknownTimeout
+- do not count win-rate
+- do not count PnL
+- do not open internal position
+- trigger reconciliation
+- block new order attempts until reconciled or halted
+```
+
+Acceptance rule:
+
+```text
+If the bot cannot prove a real fill externally, it did not trade.
+If it cannot reconcile balance and position, PnL is unknown.
+```
+
+---
+
+## 35. Risk Gate Enforcement Doctrine
+
+Source: Executive Alpha Handoff §12.
+
+Risk gates must return typed verdicts, not only log messages.
+
+Canonical risk gate verdict enum (target for Sprint 12):
+
+```rust
+enum RiskGateVerdict {
+    Allow,
+    BlockTradingHours,
+    BlockWeekend,
+    BlockLossStreak,
+    BlockDailyLoss,
+    BlockDrawdown,
+    BlockTotalLoss,
+    BlockGeography,
+    BlockUnknownOrderState,
+    BlockUnreconciledPosition,
+    BlockFeedUntrusted,
+    BlockFeeSchemaMissing,
+    EmergencyHalt,
+}
+```
+
+Hard rule:
+
+```text
+RiskGateVerdict::Allow is the only path to order placement.
+Every other verdict blocks placement.
+```
+
+Geoblock special rule:
+
+```text
+If blocked geography:
+- do not place order
+- do not retry via proxy/VPN
+- emit BLOCKED_GEOGRAPHY
+- halt live execution
+```
+
+Risk logging rule:
+
+```text
+Writing a warning is not enforcement.
+A risk pause must block the order path.
+```
+
+---
+
+## 36. Conflict Detector Doctrine
+
+Source: Executive Alpha Handoff §9.
+
+The brain must not blindly average module outputs.
+
+Core logic (target for Sprint 10 decision fields; full multi-module brain in later sprints):
+
+```text
+p_values = [p_reference, p_microstructure, p_momentum]
+
+confidence = weighted_average(p_values)
+strength   = average(module_strengths)
+spread     = max(p_values) - min(p_values)
+
+if spread > max_conflict_spread:
+    SKIP_INTERNAL_CONFLICT
+```
+
+Skip conditions:
+
+```text
+SKIP_INTERNAL_CONFLICT
+SKIP_LOW_CONFIDENCE
+SKIP_LOW_STRENGTH
+SKIP_INVALID_MICROSTRUCTURE
+SKIP_REFERENCE_STALE
+SKIP_FEE_SCHEMA_UNKNOWN
+SKIP_LATENCY_UNSAFE
+SKIP_EXIT_PATH_WEAK
+SKIP_FEE_OR_EXECUTION_KILLS_EDGE
+```
+
+Hard rule:
+
+```text
+Conflict detector is a pre-order filter, not a prediction gimmick.
+Weighted average of contradictory signals is forbidden.
+```
+
+---
+
+## 37. Exit Engine Doctrine
+
+Source: Executive Alpha Handoff §13.
+
+PMX-5M is a position lifecycle engine, not only an entry bot.
+
+Canonical exit verdict enum (target for post-Sprint 14 sprints):
+
+```rust
+enum ExitVerdict {
+    HoldToResolution,
+    TakeProfitEarly,
+    CutLossEvInvalidated,
+    CutLossMaxAdverseMove,
+    TimeStopLowLiquidity,
+    CancelRestingOrder,
+    ReplaceOrder,
+    EmergencyExit,
+    HaltAmbiguousResolution,
+}
+```
+
+Every position update must evaluate:
+
+```text
+current mark-to-market PnL
+exit PnL at best bid
+exit PnL through depth
+FAK expected fill
+hold-to-resolution EV
+time-to-expiry risk
+spread widening
+reference drift
+settlement ambiguity
+```
+
+Hard rule:
+
+```text
+Hold-to-resolution is not default.
+Hold only if hold EV > exit EV after risk haircuts.
+```
+
+---
+
+## 38. Regime Tracker Doctrine
+
+Source: Executive Alpha Handoff §15.
+
+BTC 5-minute markets must be bucketed by regime.
+
+Track per settled trade (target for Sprint 17 shadow reports and Sprint 18 verdict):
+
+```text
+seconds_to_expiry
+spread
+depth
+volatility
+reference_latency
+orderbook_imbalance
+conflict_spread
+confidence
+strength
+side
+hour_utc
+weekday_weekend
+exit_type
+fee_paid
+slippage
+fill_rate
+no_fill_rate
+PnL
+```
+
+Required reports:
+
+```text
+WR by bucket
+net PnL by bucket
+fee paid by bucket
+slippage by bucket
+fill rate by bucket
+no-fill rate by bucket
+exit success by bucket
+up/down symmetry
+```
+
+Rules:
+
+```text
+Bad regime disable.
+Good regime promote only after sufficient sample.
+Do not declare improvement under 100 trades.
+Do not declare monetizable edge under 300 trades.
+Do not size up before fee-adjusted PnL is positive by regime.
+```
+
+---
+
+## 39. Hard Non-Goals
+
+Source: Executive Alpha Handoff §18.
+
+The implementation must not build:
+
+```text
+wallet-copy live execution
+generic market scanner
+market making now
+ladder bot now
+100–300 websocket spam
+Python live rewrite
+indicator explosion
+dashboard-first sprint
+AI prediction-only backtest
+win-rate-only success metric
+timeout = fill
+averaging contradictory signals into confidence
+old PDR archaeology
+```
+
+The monetization verdict must use externally reconciled net PnL, not win-rate alone.
+
+Dynamic sizing must remain disabled until all calibration gates pass.
+
+No live order without:
+
+```text
+geoblock allowed
+fee schema valid
+tick size fresh
+time sync clean
+wallet/auth healthy
+risk verdict = Allow
+```
