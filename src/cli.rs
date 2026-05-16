@@ -16,13 +16,17 @@ use crate::time::clock_skew_guard::{
 };
 use crate::time::monotonic_clock::{MonotonicClock, SystemMonotonicClock};
 use crate::time::ntp_monitor::NtpMonitor;
+use crate::venue::approvals::{ApprovalsStatus, PUsdBalanceStatus};
 use crate::venue::clob_market_info::fetch_clob_market_info;
 use crate::venue::fee_schema::fee_schema_from_live;
+use crate::venue::geoblock::GeoblockStatus;
 use crate::venue::market_discovery::discover_candidates;
 use crate::venue::market_rules::{compute_window_key, MarketRules, MarketVerdict};
 use crate::venue::polymarket_client::{PolymarketClientError, PolymarketReadonlyClient};
 use crate::venue::raw_endpoint::RawEndpointClient;
 use crate::venue::server_time::unix_time_ms;
+use crate::wallet::config_health::WalletConfigHealth;
+use crate::wallet::gas_balance::GasBalanceStatus;
 use crate::wallet::key_manager::{KeyManager, KeyManagerError};
 use crate::wallet::signer_health::SignerHealthReport;
 use std::collections::BTreeMap;
@@ -147,7 +151,7 @@ where
 pub fn help_text() -> String {
     let commands = REQUIRED_COMMANDS.join("\n  ");
     format!(
-        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m latency-probe --time-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
+        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
     )
 }
 
@@ -174,6 +178,10 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
 
     if has_flag(args, "--venue-readonly") {
         return doctor_venue_readonly(output);
+    }
+
+    if has_flag(args, "--live-preflight") {
+        return doctor_live_preflight(output);
     }
 
     if !has_flag(args, "--offline") {
@@ -215,6 +223,100 @@ fn doctor_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
     }
 
     Ok(ExitCode::from(1))
+}
+
+fn doctor_live_preflight<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+
+    let wallet_health = WalletConfigHealth::from_config(&config.wallet);
+    let wallet_status = if wallet_health.is_healthy() {
+        "pass"
+    } else {
+        "fail"
+    };
+    let wallet_reason = wallet_health
+        .first_issue_str()
+        .unwrap_or("WALLET_CONFIG_HEALTHY");
+
+    let key_result = KeyManager::load_from_env();
+    let signer_health = SignerHealthReport::from_key_manager_result(&key_result);
+    let signer_status = if signer_health.is_healthy() {
+        "pass"
+    } else {
+        "fail"
+    };
+
+    let geoblock_status = match std::env::var("PMX5M_GEOBLOCK_STATUS").ok().as_deref() {
+        Some("ALLOWED") => GeoblockStatus::Allowed,
+        Some("BLOCKED") => GeoblockStatus::Blocked,
+        Some("UNKNOWN") => GeoblockStatus::Unknown,
+        _ => GeoblockStatus::EndpointUnavailable,
+    };
+    let geoblock_verdict = geoblock_status.evaluate();
+    let geoblock_check_status = if geoblock_verdict.blocks_live_orders() {
+        "fail"
+    } else {
+        "pass"
+    };
+
+    let approvals_status = ApprovalsStatus::Unknown;
+    let approvals_check_status = if approvals_status.blocks_live_orders() {
+        "warn"
+    } else {
+        "pass"
+    };
+
+    let pusd_status = PUsdBalanceStatus::Unknown;
+    let pusd_check_status = if pusd_status.blocks_live_orders() {
+        "warn"
+    } else {
+        "pass"
+    };
+
+    let gas_status = GasBalanceStatus::Unknown;
+    let gas_check_status = if gas_status.blocks_redemption() {
+        "warn"
+    } else {
+        "pass"
+    };
+
+    let overall = if !wallet_health.is_healthy()
+        || !signer_health.is_healthy()
+        || geoblock_verdict.blocks_live_orders()
+    {
+        "fail"
+    } else if approvals_status.blocks_live_orders()
+        || pusd_status.blocks_live_orders()
+        || gas_status.blocks_redemption()
+    {
+        "warn"
+    } else {
+        "pass"
+    };
+
+    writeln!(
+        output,
+        "{{\"status\":\"{overall}\",\"command\":\"doctor\",\"live_preflight\":true,\
+         \"checks\":[\
+         {{\"name\":\"wallet_config\",\"status\":\"{wallet_status}\",\"reason\":\"{wallet_reason}\"}},\
+         {{\"name\":\"signer_health\",\"status\":\"{signer_status}\",\"reason\":\"{}\"}},\
+         {{\"name\":\"geoblock\",\"status\":\"{geoblock_check_status}\",\"verdict\":\"{}\"}},\
+         {{\"name\":\"approvals\",\"status\":\"{approvals_check_status}\",\"reason\":\"{}\"}},\
+         {{\"name\":\"pusd_balance\",\"status\":\"{pusd_check_status}\",\"reason\":\"{}\"}},\
+         {{\"name\":\"gas_balance\",\"status\":\"{gas_check_status}\",\"reason\":\"{}\"}}\
+         ],\"unknown\":false,\"secrets_logged\":false}}",
+        signer_health.reason,
+        geoblock_verdict.as_str(),
+        approvals_status.as_str(),
+        pusd_status.as_str(),
+        gas_status.as_str(),
+    )?;
+
+    if overall == "fail" {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
 }
 
 fn doctor_venue_readonly<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
