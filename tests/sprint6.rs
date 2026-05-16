@@ -11,16 +11,16 @@ use pmx5m::venue::market_discovery::parse_raw_market;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn temp_db_path() -> PathBuf {
+fn temp_db_path(label: &str) -> PathBuf {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    PathBuf::from(format!("/tmp/pmx5m_sprint6_test_{ts}.db"))
+    std::env::temp_dir().join(format!("pmx5m_sprint6_{label}_{ts}.db"))
 }
 
-fn temp_db() -> pmx5m::state::sqlite::SqliteConnection {
-    let path = temp_db_path();
+fn temp_db(label: &str) -> pmx5m::state::sqlite::SqliteConnection {
+    let path = temp_db_path(label);
     initialize_database(&path, false).expect("temp db must initialize")
 }
 
@@ -53,7 +53,7 @@ fn minimal_fee_snapshot(run_id: &str, condition_id: &str, window_key: &str) -> F
 
 #[test]
 fn clob_market_info_required_before_trade() {
-    let db = temp_db();
+    let db = temp_db("clob_market_info");
     let window_key = "0xdeadbeef:0000000000000001:1747137300000";
     let exists = fee_snapshot_exists_for_window(&db, window_key)
         .expect("fee_snapshot_exists query must succeed");
@@ -393,7 +393,7 @@ fn tick_size_enforced() {
 
 #[test]
 fn fee_details_persisted() {
-    let db = temp_db();
+    let db = temp_db("fee_details_persisted");
     let run_id = "shadow-market-info-test-15";
     db.execute_batch(&format!(
         "INSERT INTO runs (run_id, profile, mode, started_at, git_commit, config_hash, binary_version) \
@@ -423,7 +423,7 @@ fn fee_details_persisted() {
 
 #[test]
 fn fee_snapshot_required_before_decision_trade() {
-    let db = temp_db();
+    let db = temp_db("fee_snapshot_required");
     let run_id = "shadow-market-info-test-16";
     db.execute_batch(&format!(
         "INSERT INTO runs (run_id, profile, mode, started_at, git_commit, config_hash, binary_version) \

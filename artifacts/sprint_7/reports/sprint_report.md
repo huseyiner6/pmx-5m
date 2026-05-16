@@ -2,8 +2,23 @@
 
 **Sprint:** 7 — Geoblock, auth health, wallet/funder/signature validation  
 **Status:** PASSED  
-**Commit:** d7441f933b88a0911c3d2cacb95088d8a1cf0776  
 **Date:** 2026-05-16  
+
+## Commit Accounting
+
+| Role | Commit |
+|------|--------|
+| `sprint_7_implementation_commit` | `d7441f933b88a0911c3d2cacb95088d8a1cf0776` |
+| `sprint_7_closure_patch_commit` | `3346dbecdcb7c29fbbd8d8e0d90f9c0f225cac58` |
+| `sprint_7_hygiene_patch_commit` | set after this commit |
+| `verified_head_commit` | set after this commit |
+
+**Convention:** `SPRINT_CURSOR.md last_closed_commit` records the sprint *implementation* commit
+(`d7441f9`), not the closure/hygiene patch commit. Closure and hygiene patches are
+post-verification artifacts and do not change the implementation commit pointer.
+
+Hygiene patch changes: SQLite race fix in `tests/sprint6.rs` (label-per-test temp paths),
+sprint report updated with commit accounting.
 
 ---
 
