@@ -10,8 +10,8 @@
 |------|--------|
 | `sprint_7_implementation_commit` | `d7441f933b88a0911c3d2cacb95088d8a1cf0776` |
 | `sprint_7_closure_patch_commit` | `3346dbecdcb7c29fbbd8d8e0d90f9c0f225cac58` |
-| `sprint_7_hygiene_patch_commit` | set after this commit |
-| `verified_head_commit` | set after this commit |
+| `sprint_7_hygiene_patch_commit` | `a70c0cad0ae1da80553d85dc4112c0afda8ea5de` |
+| `verified_head_commit` | `a70c0cad0ae1da80553d85dc4112c0afda8ea5de` |
 
 **Convention:** `SPRINT_CURSOR.md last_closed_commit` records the sprint *implementation* commit
 (`d7441f9`), not the closure/hygiene patch commit. Closure and hygiene patches are
