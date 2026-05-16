@@ -151,7 +151,7 @@ where
 pub fn help_text() -> String {
     let commands = REQUIRED_COMMANDS.join("\n  ");
     format!(
-        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
+        "PMX-5M strict live execution engine\n\nUsage:\n  pmx5m <COMMAND> [OPTIONS]\n\nCommands:\n  {commands}\n\nImplemented commands:\n  pmx5m setup --dry-run\n  pmx5m doctor --offline\n  pmx5m doctor --secrets-check\n  pmx5m doctor --time\n  pmx5m doctor --venue-readonly\n  pmx5m doctor --live-preflight\n  pmx5m latency-probe --time-only\n  pmx5m latency-probe --feeds\n  pmx5m shadow --windows N --data-only\n  pmx5m panic --dry-run\n\nFuture command stubs are exposed for contract compatibility and return structured NOT_IMPLEMENTED responses.\n"
     )
 }
 
@@ -448,6 +448,10 @@ fn doctor_time<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
 }
 
 fn latency_probe_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {
+    if has_flag(args, "--feeds") {
+        return latency_probe_feeds(output);
+    }
+
     if !has_flag(args, "--time-only") {
         return future_stub("latency-probe", 8, output);
     }
@@ -521,6 +525,35 @@ where
     Ok(exit_code)
 }
 
+fn latency_probe_feeds<W: Write>(output: &mut W) -> Result<ExitCode, CliError> {
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+
+    if !live_readonly_enabled() {
+        writeln!(
+            output,
+            "{{\"verdict\":\"WARN\",\"command\":\"latency-probe\",\"feeds\":true,\
+             \"live_readonly\":false,\"reason\":\"LIVE_READONLY_DISABLED\",\
+             \"primary_reference\":\"{}\",\"volatility_feed\":\"{}\"}}",
+            json_escape(&config.data.primary_reference),
+            json_escape(&config.data.volatility_feed)
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    writeln!(
+        output,
+        "{{\"verdict\":\"WARN\",\"command\":\"latency-probe\",\"feeds\":true,\
+         \"live_readonly\":true,\"reason\":\"FEED_PROBE_NOT_IMPLEMENTED\",\
+         \"primary_reference\":\"{}\",\"volatility_feed\":\"{}\",\
+         \"max_chainlink_age_ms\":{},\"max_cex_tick_age_ms\":{}}}",
+        json_escape(&config.data.primary_reference),
+        json_escape(&config.data.volatility_feed),
+        config.data.max_chainlink_age_ms,
+        config.data.max_cex_tick_age_ms
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode, CliError> {
     let windows_str = option_value(args, "--windows")
         .ok_or_else(|| CliError::Usage("shadow requires --windows N".to_string()))?;
@@ -536,6 +569,10 @@ fn shadow_command<W: Write>(args: &[String], output: &mut W) -> Result<ExitCode,
 
     if has_flag(args, "--market-info-only") {
         return shadow_market_info_only(windows, output);
+    }
+
+    if has_flag(args, "--data-only") {
+        return shadow_data_only(windows, output);
     }
 
     future_stub("shadow", 17, output)
@@ -1056,6 +1093,36 @@ fn shadow_market_info_only<W: Write>(windows: u32, output: &mut W) -> Result<Exi
          \"windows_requested\":{windows},\"market_info_fetched\":{market_info_count},\
          \"fee_snapshots\":{fs_count},\"market_windows_rows\":{mw_count},\
          \"doc_live_mismatch_count\":{doc_mismatch_count}}}",
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn shadow_data_only<W: Write>(windows: u32, output: &mut W) -> Result<ExitCode, CliError> {
+    let config = Config::load_from_path(Path::new(CONFIG_EXAMPLE_PATH))?;
+
+    if !live_readonly_enabled() {
+        writeln!(
+            output,
+            "{{\"status\":\"warn\",\"command\":\"shadow\",\"data_only\":true,\
+             \"windows_requested\":{windows},\"reason\":\"LIVE_READONLY_DISABLED\",\
+             \"primary_reference\":\"{}\",\"volatility_feed\":\"{}\"}}",
+            json_escape(&config.data.primary_reference),
+            json_escape(&config.data.volatility_feed)
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    writeln!(
+        output,
+        "{{\"status\":\"warn\",\"command\":\"shadow\",\"data_only\":true,\
+         \"windows_requested\":{windows},\"live_readonly\":true,\
+         \"reason\":\"FEED_CAPTURE_NOT_IMPLEMENTED\",\
+         \"primary_reference\":\"{}\",\"volatility_feed\":\"{}\",\
+         \"max_chainlink_age_ms\":{},\"max_cex_tick_age_ms\":{}}}",
+        json_escape(&config.data.primary_reference),
+        json_escape(&config.data.volatility_feed),
+        config.data.max_chainlink_age_ms,
+        config.data.max_cex_tick_age_ms
     )?;
     Ok(ExitCode::SUCCESS)
 }

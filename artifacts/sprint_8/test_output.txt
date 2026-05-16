@@ -1,0 +1,30 @@
+test geoblock_unknown_blocks_live_orders ... ok
+test pusd_balance_insufficient_blocks_live_orders ... ok
+test signer_funder_mismatch_fails_doctor ... ok
+test wallet_signature_type_missing_fails_doctor ... ok
+test wallet_snapshot_written_without_secret_material ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/sprint8.rs (target/debug/deps/sprint8-f12b95fef49dbcf7)
+
+running 10 tests
+test basis_5_to_15bps_shrinks_probability_toward_half_or_persists_mid_basis_verdict ... ok
+test basis_above_15bps_rejects_trade ... ok
+test basis_bps_computed_correctly ... ok
+test cex_tick_stale_rejects_trade ... ok
+test chainlink_reference_stale_rejects_trade ... ok
+test chainlink_sparse_feed_not_used_for_volatility ... ok
+test feed_age_uses_monotonic_or_exchange_calibrated_time ... ok
+test feed_snapshot_without_timestamp_rejected ... ok
+test rtds_disconnect_marks_feed_stale ... ok
+test reference_snapshot_persisted ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests pmx5m
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

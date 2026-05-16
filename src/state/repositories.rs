@@ -1,3 +1,4 @@
+use crate::data::reference_snapshot::ReferenceSnapshotRecord;
 use crate::state::sqlite::{SqliteConnection, SqliteError};
 use crate::time::exchange_time::ClockSample;
 use std::fmt;
@@ -432,6 +433,29 @@ pub fn update_market_window_fee_fields(
         doc_mismatch_i,
         sql_quote(update.run_id),
         sql_quote(update.window_key),
+    );
+    connection.execute_batch(&sql)?;
+    Ok(())
+}
+
+pub fn record_reference_snapshot(
+    connection: &SqliteConnection,
+    record: &ReferenceSnapshotRecord,
+) -> Result<(), RepositoryError> {
+    let sql = format!(
+        "INSERT INTO reference_snapshots \
+         (run_id, source, price_usd, timestamp_ms, snapshot_at_ms, age_ms, \
+         status, staleness_reason, raw_payload_hash) \
+         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {});",
+        sql_quote(&record.run_id),
+        sql_quote(&record.source),
+        sql_quote(&record.price_usd),
+        record.timestamp_ms,
+        record.snapshot_at_ms,
+        record.age_ms,
+        sql_quote(&record.status),
+        sql_optional_text(record.staleness_reason.as_deref()),
+        sql_quote(&record.raw_payload_hash)
     );
     connection.execute_batch(&sql)?;
     Ok(())

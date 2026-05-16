@@ -14,6 +14,7 @@ pub struct Config {
     pub venue: VenueConfig,
     pub wallet: WalletConfig,
     pub market: MarketConfig,
+    pub data: DataConfig,
     pub time: TimeConfig,
     pub database: DatabaseConfig,
     present_sections: BTreeSet<String>,
@@ -51,6 +52,15 @@ pub struct WalletConfig {
     pub funder_address: String,
     pub signer_address: String,
     pub redact_logs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataConfig {
+    pub primary_reference: String,
+    pub volatility_feed: String,
+    pub max_chainlink_age_ms: i64,
+    pub max_cex_tick_age_ms: i64,
+    pub max_basis_bps: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +211,14 @@ impl Config {
             redact_logs: parsed.required_bool("wallet", "redact_logs")?,
         };
 
+        let data = DataConfig {
+            primary_reference: parsed.required_string("data", "primary_reference")?,
+            volatility_feed: parsed.required_string("data", "volatility_feed")?,
+            max_chainlink_age_ms: parsed.required_u64("data", "max_chainlink_age_ms")? as i64,
+            max_cex_tick_age_ms: parsed.required_u64("data", "max_cex_tick_age_ms")? as i64,
+            max_basis_bps: parsed.required_i64("data", "max_basis_bps")?,
+        };
+
         let time = TimeConfig {
             max_server_offset_ms: parsed.required_i64("time", "max_server_offset_ms")?,
             warn_server_offset_ms: parsed.required_i64("time", "warn_server_offset_ms")?,
@@ -219,6 +237,7 @@ impl Config {
             venue,
             wallet,
             market,
+            data,
             time,
             database,
             present_sections: parsed.section_names(),
