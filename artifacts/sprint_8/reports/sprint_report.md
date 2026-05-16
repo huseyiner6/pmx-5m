@@ -6,8 +6,8 @@
 
 | Role | Commit |
 |------|--------|
-| `sprint_8_implementation_commit` | `pending — see verified_head_commit` |
-| `verified_head_commit` | `5a45f68f0f980eaff5823481b47565978711bae5` |
+| `sprint_8_implementation_commit` | `9230dfcd7b5e458195a5e5b0d4a8727adafc38b3` |
+| `verified_head_commit` | `9230dfcd7b5e458195a5e5b0d4a8727adafc38b3` |
 
 ## Scope
 
