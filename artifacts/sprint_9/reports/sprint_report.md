@@ -6,7 +6,7 @@
 
 | Role | Commit |
 |------|--------|
-| `sprint_9_implementation_commit` | `pending — see verified_head_commit after final commit` |
+| `sprint_9_implementation_commit` | `7ad1d928a070f57bb1019dc541b5f3274f5d28fd` |
 | `sprint_8_base_commit` | `c2471a5c4a594f7315ae2587c7717683ba41f81a` |
 
 ---
@@ -208,7 +208,7 @@ Sprint 10 should add:
 ```
 current_sprint: 9
 last_closed_sprint: 9
-last_closed_commit: <see sprint_9_implementation_commit above>
+last_closed_commit: 7ad1d928a070f57bb1019dc541b5f3274f5d28fd
 sprint_status: PASSED
 next_required_sprint: 10
 blocked_reason: NONE
